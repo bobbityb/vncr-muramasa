@@ -18,9 +18,12 @@ Streaks
   the member logs anime.
 - It's split into stretches that end at each streak role: days 1-7, 8-14, 15-21, 22-30,
   31-60, and so on every 30 days. In each stretch at least half the days need an anime log.
-  Once more than half of a stretch is missed, the streak ends and the next log starts a new one.
+  When a day passes that makes it more than half missed, the streak ends and the next log starts
+  a new one. The member is warned 24 hours before, when that last day starts.
 - A day counts if it's logged the same day or the day after (in the member's timezone), so
-  logging "yesterday" works, but older days can't be filled in to build a streak.
+  logging "yesterday" works and brings back a streak that ended last night, but older days
+  can't be filled in to build a streak.
+- On the first start, members get the 金 for the logs and roles they already have.
 
 Month boundaries are UTC, like the penalty/reward/top 3 in consequences.py.
 """
@@ -69,9 +72,9 @@ STREAK_ROLE_IDS: Dict[int, Optional[int]] = {
 }
 
 YEN_PER_HOUR = 1
-# ¥ for reaching each rank: hours -> ¥. (The 1h rank gives nothing.)
+# ¥ for reaching each rank: hours -> ¥
 RANK_BONUSES: Dict[int, float] = {
-    10: 5, 25: 10, 50: 20, 100: 50, 200: 100, 400: 200, 700: 300, 1000: 400, 1500: 500, 2000: 1000,
+    1: 1, 10: 5, 25: 10, 50: 20, 100: 50, 200: 100, 400: 200, 700: 300, 1000: 400, 1500: 500, 2000: 1000,
 }
 INTERMEDIATE_BONUS_SHARE = 0.5          # ranks in between pay this share of the hours they took
 STREAK_BOOSTS = [(90, 100), (30, 50), (7, 25)]   # (streak days, % more ¥ per hour), highest first
@@ -81,17 +84,20 @@ OLD_LOG_DAYS = 14                       # logs dated longer ago than this don't 
 
 PAYCHECK_CHANNEL_ID = 1416801076887289906
 STREAK_CHANNEL_ID = 1415741464545329272          # streak warnings
-STREAK_WARNING_HOUR = 12                # warn from this hour (member's timezone) if they haven't logged
 
 PAYCHECK_MESSAGE = "💴 The paycheck for {month} has arrived!\n{lines}\nYour monthly roles start over from today. Good luck!"
 PAYCHECK_LINE = "{role}: +{yen} each ({count})"
 MONTHLY_ROLE_MESSAGE = "📅 {user} you've logged {hours}h of anime this month and got {role}! It's worth +{yen} in this month's paycheck."
 STREAK_ROLE_MESSAGE = "🔥 {user} your streak has increased to {days} days! You got {role}+{yen}. Your current earning boost: +{boost}%."
+# Said instead when a late log (for yesterday) brings back a streak that had just ended
+STREAK_BACK_MESSAGE = "🔥 {user} your {days}-day streak is back! Your current earning boost: +{boost}%."
+# Posted when a member's last day off starts, so 24 hours before the streak ends.
+# {when} is a live countdown, like "in 24 hours".
 STREAK_WARNING_MESSAGE = (
-    "⏰ These streaks end today unless you log some anime:\n{lines}\n"
+    "⏰ Log some anime to keep these streaks:\n{lines}\n"
     "(You can turn these reminders off with the button in `/profile`.)"
 )
-STREAK_WARNING_LINE = "• {user}: {days}-day streak, +{boost}% 金 boost"
+STREAK_WARNING_LINE = "• {user} your {days}-day streak (+{boost}% 金) ends {when}"
 STREAK_ENDED_LINE = "💔 {user}'s {days}-day streak has ended. Log some anime to start a new one!"
 OLD_LOG_NOTE = (
     f"This log is dated over {OLD_LOG_DAYS} days ago, so it's saved in your history but doesn't count "
@@ -196,7 +202,11 @@ class Streak:
     days: int = 0                 # current streak (0 = none)
     best: int = 0
     runs: List[Run] = field(default_factory=list)
-    at_risk: bool = False         # ends today unless they log today
+    at_risk: bool = False         # ends when today is over, unless they log today
+
+    @property
+    def start(self) -> str:
+        return self.runs[-1].start.isoformat() if self.days else ""
 
     @property
     def role_days(self) -> int:
@@ -209,18 +219,14 @@ class Streak:
 
 
 def streak_of(days: Set[date], today: date) -> Streak:
-    """today is the member's local date. Yesterday can still be logged today, so a day only
-    counts as missed once the day after it is over too."""
+    """today is the member's local date. A day counts as missed once it's over."""
     if not days:
         return Streak()
-    runs = streak_runs(days, today - timedelta(days=2))
+    runs = streak_runs(days, today - timedelta(days=1))
     current = runs[-1] if runs[-1].alive else None
     streak = Streak(days=current.length if current else 0, best=max(r.length for r in runs), runs=runs)
     if current and today not in days:
-        def survives(logged: Set[date]) -> bool:
-            last = streak_runs(logged, today)[-1]
-            return last.alive and last.start == current.start
-        streak.at_risk = not survives(days) and survives(days | {today})
+        streak.at_risk = not streak_runs(days, today)[-1].alive
     return streak
 
 
@@ -361,6 +367,8 @@ class EconomyCog(commands.Cog):
                     streak_notify INTEGER NOT NULL DEFAULT 1,
                     streak_role INTEGER NOT NULL DEFAULT 0,   -- days of the streak role last seen
                     streak_days INTEGER NOT NULL DEFAULT 0,   -- streak last seen
+                    streak_start TEXT NOT NULL DEFAULT '',    -- first day of the last streak that had a role
+                    streak_top INTEGER NOT NULL DEFAULT 0,    -- days of the highest role that streak got
                     month_role TEXT NOT NULL DEFAULT '',      -- "2026-12:20" = the 20h role
                     warned_day TEXT NOT NULL DEFAULT ''       -- last day they were warned
                 );
@@ -593,7 +601,11 @@ class EconomyCog(commands.Cog):
             await send(MONTHLY_ROLE_MESSAGE.format(
                 user=member.mention, hours=tier[0], yen=show_yen(cents(tier[2])),
                 role=self.role_text(member.guild, tier[1], f"the {tier[0]}h monthly role")), allowed_mentions=mentions)
-        if new_streak and state.get("streak_notify", 1):
+        back = state.get("streak_start") == streak.start and streak.role_days <= (state.get("streak_top") or 0)
+        if new_streak and back and state.get("streak_notify", 1):
+            await send(STREAK_BACK_MESSAGE.format(user=member.mention, days=streak.days, boost=streak.boost),
+                       allowed_mentions=mentions)
+        elif new_streak and state.get("streak_notify", 1):
             previous = max((d for d in STREAK_DAYS if d < streak.role_days), default=0)
             role = member.guild.get_role(STREAK_ROLE_IDS[streak.role_days] or 0)
             await send(STREAK_ROLE_MESSAGE.format(
@@ -602,10 +614,11 @@ class EconomyCog(commands.Cog):
                 allowed_mentions=mentions)
 
     async def remember(self, user_id: str, tier, streak: Streak):
-        await self.update_state(
-            user_id, streak_role=streak.role_days, streak_days=streak.days,
-            month_role=f"{month_key(now_utc())}:{tier[0]}" if tier else "",
-        )
+        values = {"streak_role": streak.role_days, "streak_days": streak.days,
+                  "month_role": f"{month_key(now_utc())}:{tier[0]}" if tier else ""}
+        if streak.role_days:   # kept after the streak ends, in case a late log brings it back
+            values.update(streak_start=streak.start, streak_top=streak.role_days)
+        await self.update_state(user_id, **values)
 
     # ---------------- roles ----------------
 
@@ -642,15 +655,16 @@ class EconomyCog(commands.Cog):
 
     @tasks.loop(minutes=10)
     async def upkeep(self):
-        """Pay paychecks when a new month starts; every hour, correct everyone's roles, warn
-        about streaks that end today, and note the ones that ended."""
+        """Pay paychecks when a new month starts; at the start of every hour, correct everyone's
+        roles, warn about streaks that end in 24 hours, and note the ones that ended."""
         for guild in self.bot.guilds:
             if not self.runs_in(guild):
                 continue
             try:
                 await self.new_month(guild)
-                if self.last_full_sync is None or now_utc() - self.last_full_sync >= timedelta(minutes=55):
-                    self.last_full_sync = now_utc()
+                hour = now_utc().replace(minute=0, second=0, microsecond=0)
+                if self.last_full_sync != hour:
+                    self.last_full_sync = hour
                     await self.sync_everyone(guild)
             except Exception as e:
                 logger.exception(f"[Economy] Upkeep failed in {guild.name}: {e}")
@@ -659,11 +673,31 @@ class EconomyCog(commands.Cog):
     async def before_upkeep(self):
         await self.bot.wait_until_ready()
 
+    async def pay_current_roles(self, guild: discord.Guild):
+        """First start: 金 for members who already have the 15h reward role or a top 3 role.
+        (Hours, ranks and streaks are worked out from the logs, so they need nothing here.)"""
+        from .consequences import REWARD_ROLE_ID, TOP_ROLE_IDS
+        if not guild.chunked:
+            await guild.chunk(cache=True)
+        current = month_key(now_utc())
+        consequences = self.bot.get_cog("ConsequencesCog")
+        state = consequences.guild_state(guild) if consequences is not None else {}
+        rewards, top_month = state.get("rewards", {}), state.get("top_announced_month") or shift_month(current, -1)
+        reward = guild.get_role(REWARD_ROLE_ID)
+        for member in (reward.members if reward else []):
+            earned = rewards.get(str(member.id), {}).get("earned", current)
+            await self.award(str(member.id), f"reward:{earned}", REWARD_ROLE_BONUS)
+        for role_id, yen in zip(TOP_ROLE_IDS, TOP_BONUSES):
+            role = guild.get_role(role_id)
+            for member in (role.members if role else []):
+                await self.award(str(member.id), f"top:{top_month}", yen)
+
     async def new_month(self, guild: discord.Guild):
         """Once per month: pay last month's paychecks, announce them, and reset monthly roles."""
         current = month_key(now_utc())
         last = await self.get_setting("paid_until")
         if last is None:   # first start: this month is the first one that gets a paycheck
+            await self.pay_current_roles(guild)
             await self.set_setting("paid_until", current)
             return
         if last >= current:
@@ -702,7 +736,7 @@ class EconomyCog(commands.Cog):
             await guild.chunk(cache=True)
         loggers = await self.seconds_by_user()
         role_ids = {r for _, r, _ in MONTHLY_ROLES if r} | {r for r in STREAK_ROLE_IDS.values() if r}
-        warn: List[Tuple[discord.Member, Streak]] = []
+        warn: List[Tuple[discord.Member, Streak, int]] = []
         ended: List[Tuple[discord.Member, int]] = []
         for member in list(guild.members):
             user_id = str(member.id)
@@ -721,17 +755,18 @@ class EconomyCog(commands.Cog):
                     continue
                 if state.get("streak_role") and not streak.role_days:
                     ended.append((member, state["streak_days"]))
-                elif (streak.role_days and streak.at_risk and local.hour >= STREAK_WARNING_HOUR
-                      and state.get("warned_day") != local.date().isoformat()):
+                elif streak.role_days and streak.at_risk and state.get("warned_day") != local.date().isoformat():
                     await self.update_state(user_id, warned_day=local.date().isoformat())
-                    warn.append((member, streak))
+                    day_ends = datetime.combine(local.date() + timedelta(days=1), datetime.min.time(), tzinfo=tz)
+                    warn.append((member, streak, int(day_ends.timestamp())))
         channel = guild.get_channel(STREAK_CHANNEL_ID)
         if channel is None:
             return
         for start in range(0, len(warn), 20):   # up to 20 members per message
             batch = warn[start:start + 20]
-            lines = "\n".join(STREAK_WARNING_LINE.format(user=m.mention, days=s.days, boost=s.boost) for m, s in batch)
-            await self._post(channel, STREAK_WARNING_MESSAGE.format(lines=lines), [m for m, _ in batch])
+            lines = "\n".join(STREAK_WARNING_LINE.format(user=m.mention, days=s.days, boost=s.boost, when=f"<t:{ends}:R>")
+                              for m, s, ends in batch)
+            await self._post(channel, STREAK_WARNING_MESSAGE.format(lines=lines), [m for m, _, _ in batch])
         for start in range(0, len(ended), 20):
             batch = ended[start:start + 20]
             await self._post(channel, "\n".join(STREAK_ENDED_LINE.format(user=m.mention, days=d) for m, d in batch), [])
