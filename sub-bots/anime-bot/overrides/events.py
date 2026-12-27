@@ -11,6 +11,7 @@ from pathlib import Path
 # Import parent events cog
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent.parent))
 from cogs.events import EventsCog as ParentEventsCog
+from .economy import YEN_PER_HOUR
 
 class EventsCog(ParentEventsCog):
     """Extended events cog with LJTA-specific welcome messages"""
@@ -60,8 +61,10 @@ class EventsCog(ParentEventsCog):
             value=(
                 "• After watching, use `/log_anime` with the name and number of episodes\n"
                 "• Example: `/log_anime name:Frieren episodes:3`\n"
+                f"• Every hour you log earns you {YEN_PER_HOUR}¥ of 金, our server currency. Spend it in `/shop` on name "
+                "colors, streak protection and more, or bet it in quiz duels with `/challenge`\n"
                 "• Watched it earlier? Add the `date`. Any past date works, but anime from over 2 weeks "
-                "ago doesn't count towards your rank\n"
+                "ago doesn't count towards your rank or earn 金\n"
                 "• Use MyAnimeList or AniList? Link it with `/mal link` or `/anilist link` and what you "
                 "mark as watched there gets logged automatically\n\n"
                 "Make sure to log the anime you watch! Or face the consequences..."
