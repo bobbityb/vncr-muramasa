@@ -53,9 +53,9 @@ class EventsCog(ParentEventsCog):
             inline=False
         )
         embed.add_field(
-            name="💴 Get paid for it",
+            name="🎁 Earn server rewards",
             value=(
-                f"Every hour you log earns you {YEN_PER_HOUR}¥, our server currency.\n"
+                f"Every hour you log gives you {YEN_PER_HOUR}¥ in our server currency.\n"
                 "🛍️ Spend it in `/shop` on name colors, streak protection and more\n"
                 "⚔️ Bet it in quiz duels with `/challenge`\n\u200b"
             ),
@@ -70,8 +70,8 @@ class EventsCog(ParentEventsCog):
             inline=False
         )
         embed.add_field(
-            name="⚠️ Make sure to log the anime you watch!",
-            value="Or face the consequences... 😈",
+            name="⚠️ Don't forget to log!",
+            value="Those who don't log enough anime each month will face the consequences...",
             inline=False
         )
 
