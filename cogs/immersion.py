@@ -2404,6 +2404,7 @@ class ImmersionCog(commands.Cog):
             activity.set_meta('logged_as_complete', True)
         for key, value in (extra_meta or {}).items():
             activity.set_meta(key, value)
+        await self._prepare_anime_activity(activity)
 
         # Save to database
         try:
@@ -2459,11 +2460,13 @@ class ImmersionCog(commands.Cog):
         progress_file: Optional[discord.File] = None
         if duration_seconds > 0:
             # Get updated anime duration after the activity was saved
-            anime_seconds = await self.activity_repo.sum_activity_duration(user_id, media_type=MediaType.ANIME.value)
+            anime_seconds = await self._anime_rank_seconds(user_id)
             anime_hours = (anime_seconds or 0) / 3600
+            # A log that doesn't count towards the rank moves the bar by nothing
+            counted_seconds = 0 if activity.meta.get("no_level") else duration_seconds
             
             # Use anime class definitions (not VN class definitions)
-            anime_class_definitions = ANIME_CLASS_ROLE_DEFINITIONS
+            anime_class_definitions = self._anime_rank_ladder(guild_id)
             
             current_class = None
             next_class = None
@@ -2497,7 +2500,7 @@ class ImmersionCog(commands.Cog):
                 progress_pct = progress_ratio * 100
 
                 # Portion of the tier earned by this log (clamped to the tier).
-                before_in_tier = max(anime_hours - duration_seconds / 3600 - current_threshold, 0.0)
+                before_in_tier = max(anime_hours - counted_seconds / 3600 - current_threshold, 0.0)
                 before_ratio = min(before_in_tier / tier_width, 1.0) if tier_width > 0 else 1.0
                 gained_ratio = max(progress_ratio - before_ratio, 0.0)
 
@@ -2539,6 +2542,9 @@ class ImmersionCog(commands.Cog):
                         break
                 progress_value = f"**{current_class} ({current_threshold:.0f}h)** ✨ MAX TIER\n**Total Anime Time:** {_format_hours_display(anime_hours)}"
                 embed.add_field(name="⚔️ Anime Class Progress", value=progress_value, inline=False)
+
+        for field_name, field_value in await self._anime_log_extra_fields(activity):
+            embed.add_field(name=field_name, value=field_value, inline=False)
         
         # Add comment if provided
         if comment:
@@ -3791,6 +3797,24 @@ class ImmersionCog(commands.Cog):
             except Exception as exc:
                 logger.warning(f"activity_undone dispatch failed: {exc}")
         return success
+
+    # Hooks for the anime log builder (_log_anime_core). The main bot uses these defaults;
+    # the anime bot overrides them for its rank ladder, late-log rule and 金.
+
+    async def _prepare_anime_activity(self, activity: Activity) -> None:
+        """Called just before an anime log is saved: may add to its meta."""
+
+    async def _anime_rank_seconds(self, user_id: str) -> int:
+        """Anime time that counts towards the member's rank."""
+        return await self.activity_repo.sum_activity_duration(user_id, media_type=MediaType.ANIME.value)
+
+    def _anime_rank_ladder(self, guild_id: Optional[str]) -> List[Dict[str, Any]]:
+        """The ranks shown in the log's progress section: dicts with name and min_hours."""
+        return ANIME_CLASS_ROLE_DEFINITIONS
+
+    async def _anime_log_extra_fields(self, activity: Activity) -> List[Tuple[str, str]]:
+        """Extra (name, value) fields for the log message, after the progress section."""
+        return []
 
     async def _anime_episodes_logged(self, user_id: str, title: str, anilist_id: Optional[Any]) -> int:
         """Episodes of one anime the member has logged so far (same AniList entry, or same title)."""

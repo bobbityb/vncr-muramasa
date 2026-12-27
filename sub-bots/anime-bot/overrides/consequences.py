@@ -27,6 +27,8 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
+from .economy import COUNTED, REWARD_ROLE_BONUS, TOP_BONUSES, cents, show_yen
+
 logger = logging.getLogger(__name__)
 
 
@@ -54,7 +56,7 @@ PENALTY_MESSAGE = (
 PENALTY_IMAGE = Path(__file__).parent.parent / "assets" / "consequences" / "psych-ward.jpg"
 
 # {user} pings the member.
-REWARD_ANNOUNCEMENT = "{user} got a 💮 for logging over 15 hours of anime this month!"
+REWARD_ANNOUNCEMENT = "{user} got a 💮 for logging over 15 hours of anime this month! +{yen}"
 
 # Monthly top 3: on the 1st, the members who logged the most anime time in the month
 # that just ended are announced here and get these roles (1st, 2nd, 3rd place).
@@ -62,8 +64,9 @@ TOP_CHANNEL_ID = 1416801076887289906
 TOP_ROLE_IDS = [1570444932861272195, 1570445140307214437, 1570445160259649636]
 # {month} becomes e.g. "November 2026"; {places} becomes one line per place.
 TOP_ANNOUNCEMENT = "🏆 Top anime watchers of {month}!\n{places}"
-# {user} pings the member; {hours} is their anime time that month, e.g. "42.5h".
-TOP_PLACE_LINES = ["🥇 {user} with {hours}", "🥈 {user} with {hours}", "🥉 {user} with {hours}"]
+# {user} pings the member; {hours} is their anime time that month, e.g. "42.5h"; {yen} is
+# their award (amounts: TOP_BONUSES in economy.py).
+TOP_PLACE_LINES = ["🥇 {user} with {hours} (+{yen})", "🥈 {user} with {hours} (+{yen})", "🥉 {user} with {hours} (+{yen})"]
 
 CHECK_INTERVAL_MINUTES = 10   # how often the background check runs
 
@@ -192,13 +195,16 @@ class ConsequencesCog(commands.Cog):
             return immersion.db.db_path
         return str(Path(__file__).resolve().parent.parent.parent.parent / "data" / "vnbot.db")
 
-    async def anime_seconds_in_month(self, month: str, user_id: Optional[str] = None) -> Dict[str, int]:
-        """Anime seconds per user for logs dated in the given month."""
+    async def anime_seconds_in_month(self, month: str, user_id: Optional[str] = None, counted_only: bool = False) -> Dict[str, int]:
+        """Anime seconds per user for logs dated in the given month. counted_only leaves out logs
+        added over 2 weeks late: they don't earn rewards, but do count against the penalty."""
         sql = (
             "SELECT user_id, SUM(duration) FROM immersion_activities "
             "WHERE media_type = 'anime' AND deleted_at IS NULL AND date >= ? AND date < ?"
         )
         params = [f"{month}-01", f"{add_months(month, 1)}-01"]
+        if counted_only:
+            sql += f" AND {COUNTED}"
         if user_id is not None:
             sql += " AND user_id = ?"
             params.append(user_id)
@@ -293,11 +299,11 @@ class ConsequencesCog(commands.Cog):
         logger.info(f"[Consequences] Penalized {member} ({member.id}): {reason}")
         return None
 
-    async def release(self, state: dict, member: discord.Member) -> Optional[str]:
+    async def release(self, state: dict, member: discord.Member, reason: str = f"Logged {RELEASE_HOURS}h of anime") -> Optional[str]:
         role = member.guild.get_role(PENALTY_ROLE_ID)
         if role and role in member.roles:
             try:
-                await member.remove_roles(role, reason=f"Logged {RELEASE_HOURS}h of anime")
+                await member.remove_roles(role, reason=reason)
             except discord.HTTPException as e:
                 logger.error(f"[Consequences] Can't remove penalty role from {member}: {e}")
                 return f"I couldn't remove the penalty role ({e})."
@@ -305,6 +311,12 @@ class ConsequencesCog(commands.Cog):
         self.save_data()
         logger.info(f"[Consequences] Released {member} ({member.id})")
         return None
+
+    async def pay(self, member: discord.Member, key: str, yen: float):
+        """金 bonus, paid once per key (economy.py)."""
+        economy = self.bot.get_cog("EconomyCog")
+        if economy is not None:
+            await economy.award(str(member.id), key, yen)
 
     async def grant_reward(self, state: dict, member: discord.Member, month: str) -> Optional[str]:
         role = member.guild.get_role(REWARD_ROLE_ID)
@@ -319,10 +331,11 @@ class ConsequencesCog(commands.Cog):
         state["rewards"][str(member.id)] = {"earned": month, "expires": add_months(month, 2)}
         state["reward_months"][str(member.id)] = month
         self.save_data()
+        await self.pay(member, f"reward:{month}", REWARD_ROLE_BONUS)
         channel = member.guild.get_channel(ANNOUNCEMENT_CHANNEL_ID)
         if channel:
             try:
-                await channel.send(REWARD_ANNOUNCEMENT.format(user=member.mention))
+                await channel.send(REWARD_ANNOUNCEMENT.format(user=member.mention, yen=show_yen(cents(REWARD_ROLE_BONUS))))
             except discord.HTTPException as e:
                 logger.warning(f"[Consequences] Can't post reward announcement: {e}")
         logger.info(f"[Consequences] Rewarded {member} ({member.id}) for {month}")
@@ -375,7 +388,7 @@ class ConsequencesCog(commands.Cog):
     async def check_rewards(self, guild: discord.Guild, state: dict, only: Optional[discord.Member] = None):
         """Give the reward role to anyone who reached the threshold this month."""
         month = month_key(now_utc())
-        totals = await self.anime_seconds_in_month(month, user_id=str(only.id) if only else None)
+        totals = await self.anime_seconds_in_month(month, user_id=str(only.id) if only else None, counted_only=True)
         for user_id, seconds in totals.items():
             if seconds < REWARD_THRESHOLD_HOURS * 3600:
                 continue
@@ -491,7 +504,7 @@ class ConsequencesCog(commands.Cog):
 
     async def monthly_top(self, guild: discord.Guild, month: str) -> List[Tuple[discord.Member, int]]:
         """The top 3 server members by anime time logged in `month` (anime logs only)."""
-        totals = await self.anime_seconds_in_month(month)
+        totals = await self.anime_seconds_in_month(month, counted_only=True)
         ranked = []
         for user_id, seconds in totals.items():
             member = guild.get_member(int(user_id))
@@ -499,6 +512,13 @@ class ConsequencesCog(commands.Cog):
                 ranked.append((member, seconds))
         ranked.sort(key=lambda pair: (-pair[1], pair[0].id))
         return ranked[:len(TOP_ROLE_IDS)]
+
+    @staticmethod
+    def place_lines(top: List[Tuple[discord.Member, int]]) -> str:
+        return "\n".join(
+            TOP_PLACE_LINES[place].format(user=member.mention, hours=hours(seconds), yen=show_yen(cents(TOP_BONUSES[place])))
+            for place, (member, seconds) in enumerate(top)
+        )
 
     async def announce_monthly_top(self, guild: discord.Guild, state: dict, month: str):
         """Announce last month's top 3 and move the 1st/2nd/3rd place roles to them."""
@@ -511,6 +531,9 @@ class ConsequencesCog(commands.Cog):
         if not guild.chunked:
             await guild.chunk(cache=True)
         top = await self.monthly_top(guild, month)
+
+        for place, (winner, _) in enumerate(top):
+            await self.pay(winner, f"top:{month}", TOP_BONUSES[place])
 
         # Each place role goes to this month's holder only
         for place, role_id in enumerate(TOP_ROLE_IDS):
@@ -538,11 +561,7 @@ class ConsequencesCog(commands.Cog):
         if channel is None:
             logger.warning(f"[Consequences] Top 3 channel {TOP_CHANNEL_ID} not found in {guild.name}")
             return
-        places = "\n".join(
-            TOP_PLACE_LINES[place].format(user=member.mention, hours=hours(seconds))
-            for place, (member, seconds) in enumerate(top)
-        )
-        text = TOP_ANNOUNCEMENT.format(month=month_name(month), places=places)
+        text = TOP_ANNOUNCEMENT.format(month=month_name(month), places=self.place_lines(top))
         try:
             await channel.send(
                 text, allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=[m for m, _ in top])
@@ -802,7 +821,7 @@ class ConsequencesCog(commands.Cog):
                         )
 
             elif choice == "reward":
-                seconds = (await self.anime_seconds_in_month(month, user_id)).get(user_id, 0)
+                seconds = (await self.anime_seconds_in_month(month, user_id, counted_only=True)).get(user_id, 0)
                 if seconds >= REWARD_THRESHOLD_HOURS * 3600:
                     error = await self.grant_reward(state, member, month)
                     reply = error or (
@@ -816,14 +835,10 @@ class ConsequencesCog(commands.Cog):
                 # Only shown to the admin: nobody is pinged and no roles change
                 top = await self.monthly_top(guild, month)
                 if top:
-                    places = "\n".join(
-                        TOP_PLACE_LINES[place].format(user=m.mention, hours=hours(s))
-                        for place, (m, s) in enumerate(top)
-                    )
                     reply = (
                         f"Top 3 so far for {month_name(month)} (preview only). On the 1st of next month this "
                         f"is posted in <#{TOP_CHANNEL_ID}> with pings, and the place roles move:\n\n"
-                        + TOP_ANNOUNCEMENT.format(month=month_name(month), places=places)
+                        + TOP_ANNOUNCEMENT.format(month=month_name(month), places=self.place_lines(top))
                     )
                 else:
                     reply = f"Nobody has logged anime in {month_name(month)} yet."

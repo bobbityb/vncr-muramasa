@@ -11,6 +11,7 @@ OVERRIDES PROVIDED:
 ✅ log_undo + Undo Log button - Admins can undo other members' logs
 ✅ log_anime - Blocked for members with the logging-ban role (LOG_BAN_ROLE_ID);
    episodes also takes "complete"
+✅ Ranks in between, 金 on each log, monthly/streak roles after each change (economy.py)
 ✅ _anime_total_episodes() - Caps each member's logs of an anime at MyAnimeList's episode count (AniList fallback)
 ✅ manage_anime_time - Admins give or remove a member's anime watch time
 ✅ profile - Shows anime-focused immersion profile
@@ -54,9 +55,14 @@ from utils.immersion_repository import ActivityRepository, GoalRepository, UserR
 from utils.immersion_services import UserTimeService, GoalService, GuildRepository
 from utils.immersion_media import MediaSearcher
 from utils.immersion_models import Activity, ActivityType, MediaType
+from .economy import (
+    ALL_RANK_BONUSES, INTERMEDIATE_ROLE_IDS, StreakNotifyButton, cents, show_yen,
+)
+from .shop import WardrobeButton
 
-# The anime bot only accepts logs from the current month (see _validate_log_date)
-ANIME_DATE_HELP = "Date of activity, e.g. 'yesterday', '-2', '12/1'. Defaults to today. This month only."
+# Any past date can be logged; anime from over 2 weeks ago doesn't count for ranks (economy.py)
+DATE_HELP = "Date of activity, e.g. 'yesterday', '-2', '2026-05-30'. Defaults to today. Any past date works."
+ANIME_DATE_HELP = "e.g. 'yesterday', '-2', '2026-05-30'. Defaults to today. Over 2 weeks ago won't count for your rank."
 
 # Members with this role can't use /log_anime (the only command that logs anime)
 LOG_BAN_ROLE_ID = 1570445186394226709
@@ -97,15 +103,14 @@ class ImmersionCog(ParentImmersionCog):
         self.role_sync_lock = asyncio.Lock()
         self._initial_sync_task = None
         
-        # Every /log_* command here only accepts this month: say so in its date hint, and only
-        # suggest this month's days. (Changes this cog's own copies of the commands only, so
-        # the main bot keeps its 7-day hint.)
+        # Every /log_* command here accepts any past date: say so in its date hint. (Changes this
+        # cog's own copies of the commands only, so the main bot keeps its 7-day hint.)
         for command in self.__cog_app_commands__:
             params = getattr(command, "_params", None)
             if command.name.startswith("log_") and params and "date" in params:
                 date_param = copy.copy(params["date"])
-                date_param.description = app_commands.locale_str(ANIME_DATE_HELP)
-                date_param.autocomplete = ImmersionCog._month_date_autocomplete
+                date_param.description = app_commands.locale_str(
+                    ANIME_DATE_HELP if command.name == "log_anime" else DATE_HELP)
                 params["date"] = date_param
 
         logger.info("LJTA Immersion Cog initialized - using anime time for role progression")
@@ -138,34 +143,70 @@ class ImmersionCog(ParentImmersionCog):
         """
         if interaction is not None and interaction.guild is not None and actor is not None:
             self.bot.dispatch("anime_log_changed", interaction.guild, actor)
-        return await super()._sync_roles_and_notify(interaction, source, actor)
+        stats = await super()._sync_roles_and_notify(interaction, source, actor)
+        if interaction is not None and interaction.guild is not None and actor is not None:
+            await self._update_economy(interaction.guild.get_member(actor.id), interaction.followup.send)
+        return stats
 
-    # ---------------- logs only for the current month ----------------
+    async def _sync_roles_for_member(self, member, channel, source: str) -> Optional[Dict[str, Any]]:
+        """Same for logs that come in without a command (MyAnimeList/AniList)."""
+        stats = await super()._sync_roles_for_member(member, channel, source)
+        await self._update_economy(member, channel.send)
+        return stats
+
+    async def _update_economy(self, member: Optional[discord.Member], send):
+        """Monthly and streak roles, told to the member with `send` where they're logging."""
+        economy = self.bot.get_cog("EconomyCog")
+        if economy is None or member is None:
+            return
+        try:
+            await economy.after_change(member, send)
+        except Exception as e:
+            logger.exception(f"Updating 金/streak roles failed for {member}: {e}")
+
+    # ---------------- what the shared log builder asks (see _log_anime_core) ----------------
+
+    async def _prepare_anime_activity(self, activity: Activity) -> None:
+        economy = self.bot.get_cog("EconomyCog")
+        if economy is not None:
+            try:
+                await economy.prepare_log(activity)
+            except Exception as e:   # the log itself must still go through
+                logger.exception(f"Preparing 金/streak data failed for a log of {activity.user_id}: {e}")
+
+    async def _anime_rank_seconds(self, user_id: str) -> int:
+        economy = self.bot.get_cog("EconomyCog")
+        if economy is None:
+            return await super()._anime_rank_seconds(user_id)
+        return (await economy.load_facts(user_id)).seconds
+
+    def _anime_rank_ladder(self, guild_id: Optional[str]) -> List[Dict[str, Any]]:
+        guild = self.bot.get_guild(int(guild_id)) if guild_id else None
+        return self._get_class_role_definitions_for_guild(guild) if guild else super()._anime_rank_ladder(guild_id)
+
+    async def _anime_log_extra_fields(self, activity: Activity) -> List[Tuple[str, str]]:
+        """The 金 section of the log message (only in the server that has 金)."""
+        economy = self.bot.get_cog("EconomyCog")
+        guild = self.bot.get_guild(int(activity.guild_id)) if activity.guild_id else None
+        if economy is None or not economy.runs_in(guild):
+            return []
+        try:
+            section = await economy.log_field(activity)
+            return [section] if section else []
+        except Exception as e:
+            logger.exception(f"The 金 section failed for log {activity.id}: {e}")
+            return []
+
+    # ---------------- log dates ----------------
 
     async def _validate_log_date(self, activity_date: datetime, user_tz) -> Optional[str]:
-        """Anime bot: only dates in the current month (in the member's timezone, like the
-        main bot's 7-day rule), up to 1 day ahead. Error message, or None if allowed."""
-        now_local = datetime.now(timezone.utc).astimezone(user_tz)
-        day = activity_date.astimezone(user_tz).date()
-        if (day.year, day.month) < (now_local.year, now_local.month):
-            return (f"❌ You can only log what you watched this month (since {now_local:%B} 1). "
-                    "Please keep your logs current.")
-        if (day - now_local.date()).days > 1:
-            return "❌ Cannot log activities more than 1 day in the future."
+        """Anime bot: any past date is fine (what counts is decided in economy.prepare_log).
+        Error message, or None if allowed."""
+        today = datetime.now(timezone.utc).astimezone(user_tz).date()
+        if (activity_date.astimezone(user_tz).date() - today).days > 1:
+            return ("❌ Cannot log activities more than 1 day in the future. "
+                    "For a date in an earlier year, write it in full, like `2025-05-30`.")
         return None
-
-    async def _month_date_autocomplete(self, interaction: discord.Interaction, current: str):
-        """The usual date suggestions (today, yesterday, ...), only the ones in this month."""
-        choices = await ParentImmersionCog._date_autocomplete(self, interaction, current)
-        try:
-            guild_id = str(interaction.guild_id) if interaction.guild_id else None
-            user_tz = await self.time_service.get_time_location(str(interaction.user.id), guild_id)
-        except Exception:
-            user_tz = timezone.utc
-        month = datetime.now(user_tz).strftime("%Y-%m")
-        return [choice for choice in choices if str(choice.value).startswith(month)]
-
-    _month_date_autocomplete.pass_command_binding = True   # called with the cog, like a method
 
     # ---------------- logging ban ----------------
 
@@ -184,7 +225,7 @@ class ImmersionCog(ParentImmersionCog):
         date=ANIME_DATE_HELP,
         comment="Optional comment or note about this log entry"
     )
-    @app_commands.autocomplete(date=_month_date_autocomplete)
+    @app_commands.autocomplete(date=ParentImmersionCog._date_autocomplete)
     async def log_anime(self, interaction: discord.Interaction, name: str,
                         episodes: str, episode_duration: int = 24, date: str = None, comment: str = None):
         """Log anime watching, unless the member has the logging-ban role."""
@@ -475,6 +516,80 @@ class ImmersionCog(ParentImmersionCog):
         except Exception as e:
             logger.error(f"Error updating roles/goals after manage_anime_time: {e}")
 
+    def _get_class_role_definitions_for_guild(self, guild: discord.Guild) -> List[Dict[str, Any]]:
+        """The rank ladder in this server: the major ranks, plus the ranks in between whose role
+        (by ID, economy.py) exists here. Those have a "role_id" and are named after their role."""
+        ladder = list(super()._get_class_role_definitions_for_guild(guild))
+        names = {definition["name"] for definition in ladder}
+        for hours, role_id in INTERMEDIATE_ROLE_IDS.items():
+            role = guild.get_role(role_id) if role_id else None
+            if role is not None:
+                name = role.name if role.name not in names else f"{role.name} ({hours}h)"
+                names.add(name)
+                ladder.append({"name": name, "min_hours": float(hours), "role_id": role_id})
+        return sorted(ladder, key=lambda definition: definition["min_hours"])
+
+    async def ensure_class_roles_exist(self, guild: discord.Guild, role_definitions: List[Dict[str, Any]]) -> Dict[str, discord.Role]:
+        """Ranks in between are looked up by ID and never created; the rest as in the parent."""
+        roles = await super().ensure_class_roles_exist(guild, [d for d in role_definitions if not d.get("role_id")])
+        for definition in role_definitions:
+            role = guild.get_role(definition["role_id"]) if definition.get("role_id") else None
+            if role is not None:
+                roles[definition["name"]] = role
+        return roles
+
+    async def _apply_class_roles(self, guild, members, role_definitions, role_map, duration_map, source):
+        """Give each member exactly one rank role: the highest they've reached. Every lower (or
+        higher) rank role is removed. Compares roles by ID, so equal role names are fine."""
+        ladder = [(d["name"], role_map[d["name"]]) for d in role_definitions if d["name"] in role_map]
+        position = {role.id: index for index, (_, role) in enumerate(ladder)}
+        blacklisted = await self.db.get_blacklisted_user_ids()
+        assigned, removed, changes = 0, 0, []
+        for member in members:
+            seconds = duration_map.get(str(member.id), 0)
+            if str(member.id) in blacklisted:
+                target = ladder[0][1] if ladder else None   # kept at the first rank
+            else:
+                target = self._select_class_role(seconds, role_definitions, role_map)
+            current = sorted((role for role in member.roles if role.id in position), key=lambda role: position[role.id])
+            extra = [role for role in current if target is None or role.id != target.id]
+            new = target if target is not None and all(role.id != target.id for role in current) else None
+            if not extra and new is None:
+                continue
+            try:
+                if new is not None:
+                    await member.add_roles(new, reason=f"Anime rank ({source})")
+                    assigned += 1
+                if extra:
+                    await member.remove_roles(*extra, reason=f"Anime rank ({source})")
+                    removed += len(extra)
+            except discord.HTTPException as exc:
+                logger.warning("Failed to update rank roles for %s: %s", member, exc)
+                continue
+            before = position[current[-1].id] if current else None
+            after = position[target.id] if target is not None else None
+            if before != after:
+                changes.append({
+                    "member_id": member.id,
+                    "previous_role": current[-1] if current else None,
+                    "previous_role_name": ladder[before][0] if before is not None else None,
+                    "previous_index": before,
+                    "new_role": target,
+                    "new_role_name": ladder[after][0] if after is not None else None,
+                    "new_index": after,
+                    "total_seconds": seconds,
+                    "bonus": self._rank_bonus_between(role_definitions, ladder, before, after),
+                })
+        return assigned, removed, changes
+
+    @staticmethod
+    def _rank_bonus_between(role_definitions, ladder, before: Optional[int], after: Optional[int]) -> int:
+        """金 (hundredths of ¥) for the ranks passed in this promotion."""
+        hours = {d["name"]: d["min_hours"] for d in role_definitions}
+        low = hours[ladder[before][0]] if before is not None else 0
+        high = hours[ladder[after][0]] if after is not None else 0
+        return sum(cents(yen) for h, yen in ALL_RANK_BONUSES.items() if low < h <= high)
+
     async def _sync_reward_roles(self, guild: discord.Guild, source: str) -> Dict[str, int]:
         """
         Override role sync to use anime time instead of VN time for LJTA.
@@ -507,7 +622,11 @@ class ImmersionCog(ParentImmersionCog):
 
         # 🎌 LJTA MODIFICATION: Use anime time instead of VN time
         # Note: Cross-server tracking is maintained - anime time is aggregated across ALL servers
-        all_time_durations = await self._get_anime_durations_by_user()
+        economy = self.bot.get_cog("EconomyCog")
+        if economy is not None:   # without logs that don't count (dated over 2 weeks ago)
+            all_time_durations = await economy.seconds_by_user()
+        else:
+            all_time_durations = await self._get_anime_durations_by_user()
         
         class_assigned, class_removed, class_changes = await self._apply_class_roles(
             guild,
@@ -639,7 +758,6 @@ class ImmersionCog(ParentImmersionCog):
         current_min = float(current_definition.get("min_hours", 0.0) or 0.0)
 
         if next_definition:
-            next_name = next_definition.get("name", "")
             next_min = float(next_definition.get("min_hours", 0.0) or 0.0)
             
             # Calculate progress within current tier
@@ -653,8 +771,7 @@ class ImmersionCog(ParentImmersionCog):
             # Special message for base tier with no logs
             if total_hours == 0 and current_name == "人間":
                 return (
-                    f"**Current:** {current_name} ({current_min:.0f}h)\n"
-                    f"**Next:** {next_name} ({next_min:.0f}h)\n"
+                    f"**Rank:** {current_name}\n"
                     f"{progress_bar}\n"
                     f"**Get started:** Log your first session to advance!"
                 )
@@ -662,61 +779,19 @@ class ImmersionCog(ParentImmersionCog):
                 # Show progress within current tier explicitly
                 hours_to_next = max(next_min - total_hours, 0.0)
                 return (
-                    f"**Current:** {current_name} ({current_min:.0f}h)\n"
-                    f"**Next:** {next_name} ({next_min:.0f}h)\n"
+                    f"**Rank:** {current_name} ({current_min:.0f}h)\n"
                     f"{progress_bar}\n"
-                    f"**In Tier:** {_format_hours_display(progress_in_tier)} / {_format_hours_display(tier_width)}\n"
-                    f"**Need:** {_format_hours_display(hours_to_next)} to advance"
+                    f"**Next rank at {next_min:,.0f}h:** {_format_hours_display(hours_to_next)} to go"
                 )
 
         # Max tier reached
         progress_bar = "████████████"
         return (
-            f"**Current:** {current_name} ({current_min:.0f}h)\n"
+            f"**Rank:** {current_name} ({current_min:.0f}h)\n"
             f"**Status:** ✨ MAX TIER\n"
             f"{progress_bar}\n"
             f"**{media_label} Time:** {_format_hours_display(total_hours)}"
         )
-
-    def _format_class_ranks_field(
-        self,
-        class_definitions: Optional[List[Dict[str, Any]]],
-        current_definition: Optional[Dict[str, Any]],
-        next_definition: Optional[Dict[str, Any]] = None,
-    ) -> Optional[str]:
-        """Format a compact list of class ranks highlighting current and next."""
-        if not class_definitions:
-            return None
-
-        current_name = current_definition.get("name") if current_definition else None
-        next_name = next_definition.get("name") if next_definition else None
-
-        lines: List[str] = []
-        for definition in class_definitions:
-            name = definition.get("name", "?")
-            min_hours = float(definition.get("min_hours", 0.0) or 0.0)
-
-            if min_hours <= 0:
-                threshold_display = "0h"
-            elif min_hours < 1:
-                threshold_display = "<1h"
-            elif min_hours < 100:
-                threshold_display = f"{min_hours:.0f}h"
-            else:
-                threshold_display = f"{min_hours:.0f}h"
-
-            marker = "-"
-            display_name = name
-
-            if current_name and name == current_name:
-                marker = ">"
-                display_name = f"**{name}**"
-            elif next_name and name == next_name:
-                marker = "*"
-
-            lines.append(f"{marker} {display_name}: {threshold_display}")
-
-        return "\n".join(lines)
 
     @app_commands.command(name="profile", description="View an immersion profile for yourself or another member")
     @app_commands.describe(user="Member to inspect (defaults to yourself)")
@@ -779,10 +854,18 @@ class ImmersionCog(ParentImmersionCog):
 
         class_definitions = self._get_class_role_definitions_for_guild(guild)
         anime_hours = (anime_seconds or 0) / 3600
+        rank_hours = await self._anime_rank_seconds(user_id) / 3600   # without logs added over 2 weeks late
         if not class_definitions:
             class_definitions = list(self._default_class_role_definitions)
 
-        class_progress = self._determine_class_progress(anime_hours, class_definitions)
+        economy = self.bot.get_cog("EconomyCog")
+        if economy is not None and not economy.runs_in(guild):
+            economy = None
+        if economy is not None:
+            facts, streak = await economy.read(user_id, str(guild.id))
+            yen_balance = await economy.balance(user_id, facts)
+
+        class_progress = self._determine_class_progress(rank_hours, class_definitions)
         current_definition = class_progress.get("current")
         next_definition = class_progress.get("next")
         current_class = current_definition.get("name", "Unranked") if current_definition else "Unranked"
@@ -886,8 +969,10 @@ class ImmersionCog(ParentImmersionCog):
         reading_pct = (reading_hours/total_hours*100) if total_hours > 0 else 0
         listening_pct = (listening_hours/total_hours*100) if total_hours > 0 else 0
         
+        month_line = f"📅 **Anime This Month:** {facts.month_seconds / 3600:.1f}h\n" if economy is not None else ""
         stats_value = (
             f"📺 **Anime Time:** {anime_hours:.1f}h\n"
+            f"{month_line}"
             f"📚 **Reading:** {reading_hours:.1f}h ({reading_pct:.0f}%)\n"
             f"🎧 **Listening:** {listening_hours:.1f}h ({listening_pct:.0f}%)\n"
             f"⏱️ **Total:** {total_hours:.1f}h • {total_logs:,} logs\n"
@@ -896,9 +981,21 @@ class ImmersionCog(ParentImmersionCog):
         
         embed.add_field(name="📊 Immersion Stats", value=stats_value, inline=False)
 
-        # Class Progress (more compact) - anime-based
+        if economy is not None:
+            def days_text(days: int) -> str:
+                return f"{days} day" if days == 1 else f"{days} days"
+
+            boost = f" (+{streak.boost}% 金)" if streak.boost else ""
+            today = await economy.local_today(user_id, str(guild.id))
+            shield = max((day for day in facts.protected if day >= today), default=None)
+            shield = f"\n🧊 Protected until {shield:%d %B}" if shield and streak.days else ""
+            embed.add_field(name="金", value=show_yen(yen_balance), inline=True)
+            embed.add_field(name="🔥 Current Streak", value=days_text(streak.days) + boost + shield, inline=True)
+            embed.add_field(name="🏆 Best Streak", value=days_text(streak.best), inline=True)
+
+        # Class Progress: only their current rank
         progress_value = self._build_class_progress_value(
-            anime_hours,
+            rank_hours,
             current_definition,
             next_definition,
             media_label="Anime",
@@ -906,14 +1003,17 @@ class ImmersionCog(ParentImmersionCog):
 
         embed.add_field(name="⚔️ Anime Class Progress", value=progress_value, inline=False)
 
-        class_ranks_value = self._format_class_ranks_field(class_definitions, current_definition, next_definition)
-        if class_ranks_value:
-            embed.add_field(name="🏅 Anime Class Ranks", value=class_ranks_value, inline=False)
-
         # Simplified footer
         embed.set_footer(text=f"Profile • {total_hours:.1f}h logged", icon_url=avatar_url)
 
-        await interaction.followup.send(embed=embed)
+        # On your own profile: buttons for streak notifications and the wardrobe
+        if economy is not None and target_member.id == interaction.user.id:
+            view = discord.ui.View(timeout=None)
+            view.add_item(StreakNotifyButton(target_member.id, await economy.streak_notifications(user_id)))
+            view.add_item(WardrobeButton(target_member.id))
+            await interaction.followup.send(embed=embed, view=view)
+        else:
+            await interaction.followup.send(embed=embed)
 
     # ==================================================================================
     # The logging commands (/log_anime, /log_vn and the rest) are inherited from the parent
@@ -986,6 +1086,8 @@ class ImmersionCog(ParentImmersionCog):
         embed.add_field(name="New Class", value=new_name, inline=True)
         label = "Anime Time Logged" if class_type == "anime" else "VN Time Logged"
         embed.add_field(name=label, value=_format_duration_value(total_seconds), inline=True)
+        if direction == "promotion" and change.get("bonus"):
+            embed.add_field(name="金", value=f"+{show_yen(change['bonus'])}", inline=True)
 
         if direction == "promotion" and previous_name != "Unranked":
             embed.add_field(name="Previous Class", value=previous_name, inline=True)
@@ -1011,10 +1113,11 @@ class ImmersionCog(ParentImmersionCog):
             channel = guild.get_channel(int(channel_id))
             if channel is not None:
                 new_name = change.get("new_role_name") or "their new class"
+                bonus = f" +{show_yen(change['bonus'])}" if change.get("bonus") else ""
                 
                 # Find the minimum hours for this anime class rank
                 min_hours = None
-                for class_def in self._default_class_role_definitions:
+                for class_def in self._get_class_role_definitions_for_guild(guild):
                     if class_def.get("name") == new_name:
                         min_hours = class_def.get("min_hours")
                         break
@@ -1022,9 +1125,9 @@ class ImmersionCog(ParentImmersionCog):
                 # Format the message with hours requirement
                 if min_hours is not None and min_hours > 0:
                     hours_text = f"{min_hours:,.0f}h" if min_hours == int(min_hours) else f"{min_hours:.1f}h"
-                    message = f"⚔️ **Class Promotion** · {actor.mention} advanced to **{new_name}** ({hours_text})!"
+                    message = f"⚔️ **Class Promotion** · {actor.mention} advanced to **{new_name}** ({hours_text})!{bonus}"
                 else:
-                    message = f"⚔️ **Class Promotion** · {actor.mention} advanced to **{new_name}**!"
+                    message = f"⚔️ **Class Promotion** · {actor.mention} advanced to **{new_name}**!{bonus}"
                     
                 try:
                     await channel.send(message)
