@@ -522,7 +522,10 @@ class CommandsCog(commands.Cog):
             except Exception:
                 status = ""
         role_total = len(INTERMEDIATE_ROLE_IDS) + len(MONTHLY_ROLES) + len(STREAK_ROLE_IDS)
-        role_set = role_total - len(EconomyCog.missing_role_ids())
+        role_missing = EconomyCog.missing_roles(guild)
+        role_status = f"{role_total - len(role_missing)} of {role_total} found"
+        if role_missing:
+            role_status += f" (missing: {', '.join(role_missing[:8])}{', ...' if len(role_missing) > 8 else ''})"
         embed.add_field(
             name="🏅 Roles Currently Set",
             value=(
@@ -531,7 +534,7 @@ class CommandsCog(commands.Cog):
                 f"• Under {PENALTY_THRESHOLD_HOURS}h logged in a month (punishment): {role_text(PENALTY_ROLE_ID)}\n"
                 f"• Logging ban (can't use /log_anime, MAL/AniList updates not counted): {role_text(LOG_BAN_ROLE_ID)}\n"
                 f"• {EXTENDED_CAP_HOURS}h a day from MAL/AniList instead of {DAILY_CAP_HOURS}h: {role_text(EXTENDED_CAP_ROLE_ID)}\n"
-                f"• Ranks in between, monthly and streak roles: {role_set} of {role_total} set"
+                f"• Ranks in between, monthly and streak roles: {role_status}"
                 f"{status}"
             ),
             inline=False,

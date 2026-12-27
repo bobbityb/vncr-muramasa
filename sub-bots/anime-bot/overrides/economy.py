@@ -54,21 +54,38 @@ logger = logging.getLogger(__name__)
 # Ranks in between: at 25%, 50% and 75% of the way to the next rank, from the 100h rank on.
 # hours -> role ID
 INTERMEDIATE_ROLE_IDS: Dict[int, Optional[int]] = {
-    125: None, 150: None, 175: None,        # 偉人 (100h) -> 傑人 (200h)
-    250: None, 300: None, 350: None,        # 傑人 (200h) -> 達人 (400h)
-    475: None, 550: None, 625: None,        # 達人 (400h) -> 聖人 (700h)
-    775: None, 850: None, 925: None,        # 聖人 (700h) -> 超人 (1000h)
-    1125: None, 1250: None, 1375: None,     # 超人 (1000h) -> 天人 (1500h)
-    1625: None, 1750: None, 1875: None,     # 天人 (1500h) -> 神人 (2000h)
+    125: 1586615954304147576, 150: 1586615919239757845, 175: 1586615855888990281,        # 偉人 (100h) -> 傑人 (200h)
+    250: 1586615734161645659, 300: 1586615704663236618, 350: 1586615667459760188,        # 傑人 (200h) -> 達人 (400h)
+    475: 1586615526988193895, 550: 1586615490262999130, 625: 1586615438974918726,        # 達人 (400h) -> 聖人 (700h)
+    775: 1586615301796270210, 850: 1586615251984720053, 925: 1586615219826983035,        # 聖人 (700h) -> 超人 (1000h)
+    1125: 1586615022421807218, 1250: 1586614989240930416, 1375: 1586614932756242533,     # 超人 (1000h) -> 天人 (1500h)
+    1625: 1586614828099702835, 1750: 1586614792603566190, 1875: 1586614747300757605,     # 天人 (1500h) -> 神人 (2000h)
 }
 # Monthly roles, removed at the start of each month: (hours, role ID, ¥ in the paycheck)
 MONTHLY_ROLES: List[Tuple[int, Optional[int], float]] = [
-    (5, None, 2), (10, None, 4), (20, None, 8), (50, None, 20), (100, None, 40),
+    (5, 1586614713024778412, 2),
+    (10, 1586679963560710184, 4),
+    (20, 1586680018937839686, 8),
+    (50, 1586680077754835104, 20),
+    (100, 1586680119576104970, 40),
 ]
 # Streak roles: days -> role ID. Each pays 1¥ per day since the previous one.
 STREAK_ROLE_IDS: Dict[int, Optional[int]] = {
-    7: None, 14: None, 21: None, 30: None, 60: None, 90: None, 120: None, 150: None,
-    180: None, 210: None, 240: None, 270: None, 300: None, 330: None, 360: None,
+    7: 1586680873913286807,
+    14: 1586680858339704832,
+    21: 1586680835082289323,
+    30: 1586680796427587644,
+    60: 1586680773350531072,
+    90: 1586680743835213824,
+    120: 1586680720846356651,
+    150: 1586680691733827736,
+    180: 1586680610821378098,
+    210: 1586680578797731881,
+    240: 1586680502839025685,
+    270: 1586680472132649000,
+    300: 1586680454688280617,
+    330: 1586680409024897024,
+    360: 1586680276161925212,
 }
 
 YEN_PER_HOUR = 1
@@ -333,7 +350,7 @@ class EconomyCog(commands.Cog):
     async def cog_load(self):
         await self.init_db()
         self.bot.add_dynamic_items(StreakNotifyButton)
-        missing = self.missing_role_ids()
+        missing = self.missing_roles()
         if missing:
             logger.warning(f"[Economy] Role IDs not filled in yet ({len(missing)}): {', '.join(missing)}")
         self.upkeep.start()
@@ -342,10 +359,13 @@ class EconomyCog(commands.Cog):
         self.upkeep.cancel()
 
     @staticmethod
-    def missing_role_ids() -> List[str]:
-        return ([f"{h}h rank" for h, role_id in INTERMEDIATE_ROLE_IDS.items() if not role_id]
-                + [f"{h}h this month" for h, role_id, _ in MONTHLY_ROLES if not role_id]
-                + [f"{d}-day streak" for d, role_id in STREAK_ROLE_IDS.items() if not role_id])
+    def missing_roles(guild: Optional[discord.Guild] = None) -> List[str]:
+        """Roles whose ID isn't filled in, or (given a server) that don't exist there."""
+        def missing(role_id: Optional[int]) -> bool:
+            return not role_id or (guild is not None and guild.get_role(role_id) is None)
+        return ([f"{h}h rank" for h, role_id in INTERMEDIATE_ROLE_IDS.items() if missing(role_id)]
+                + [f"{h}h this month" for h, role_id, _ in MONTHLY_ROLES if missing(role_id)]
+                + [f"{d}-day streak" for d, role_id in STREAK_ROLE_IDS.items() if missing(role_id)])
 
     # ---------------- storage ----------------
 
