@@ -60,7 +60,8 @@ class EventsCog(ParentEventsCog):
             value=(
                 "• After watching, use `/log_anime` with the name and number of episodes\n"
                 "• Example: `/log_anime name:Frieren episodes:3`\n"
-                "• You can only log anime you watched during the current month\n"
+                "• Watched it earlier? Add the `date`. Any past date works, but anime from over 2 weeks "
+                "ago doesn't count towards your rank\n"
                 "• Use MyAnimeList or AniList? Link it with `/mal link` or `/anilist link` and what you "
                 "mark as watched there gets logged automatically\n\n"
                 "Make sure to log the anime you watch! Or face the consequences..."

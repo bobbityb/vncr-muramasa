@@ -23,6 +23,7 @@ from cogs.immersion import ANIME_CLASS_ROLE_DEFINITIONS  # noqa: E402
 # Roles and channels shown in /help, read from the features themselves so they stay in step
 from .consequences import PENALTY_ROLE_ID, REWARD_ROLE_ID, TOP_ROLE_IDS, PENALTY_THRESHOLD_HOURS, REWARD_THRESHOLD_HOURS  # noqa: E402
 from .immersion import LOG_BAN_ROLE_ID  # noqa: E402
+from .economy import INTERMEDIATE_ROLE_IDS, MONTHLY_ROLES, OLD_LOG_DAYS, STREAK_BOOSTS, STREAK_ROLE_IDS, EconomyCog, cents, show_yen  # noqa: E402
 from .list_sync import LOG_CHANNEL_ID as MAL_LOG_CHANNEL_ID, DAILY_CAP_HOURS, EXTENDED_CAP_HOURS, EXTENDED_CAP_ROLE_ID  # noqa: E402
 
 
@@ -114,11 +115,15 @@ class CommandsCog(commands.Cog):
 
             guild_config = (self.bot.config.get("guilds") or {}).get(str(guild.id), {})
             definitions = guild_config.get("class_roles", {}).get("definitions") or ANIME_CLASS_ROLE_DEFINITIONS
+            immersion = self.bot.get_cog("ImmersionCog")
+            if immersion is not None:   # with the ranks in between
+                definitions = immersion._get_class_role_definitions_for_guild(guild)
 
             class_names = [definition.get("name") for definition in definitions if definition.get("name")]
             class_roles = {
-                name: discord.utils.get(guild.roles, name=name)
-                for name in class_names
+                definition["name"]: (guild.get_role(definition["role_id"]) if definition.get("role_id")
+                                     else discord.utils.get(guild.roles, name=definition["name"]))
+                for definition in definitions if definition.get("name")
             }
 
             class_counts: Dict[str, int] = {name: 0 for name in class_names}
@@ -179,11 +184,8 @@ class CommandsCog(commands.Cog):
                 value="\n".join(verification_lines),
                 inline=False
             )
-            embed.add_field(
-                name="🏷️ Class Roles",
-                value="\n".join(class_lines),
-                inline=False
-            )
+            for number, chunk in enumerate(_field_chunks(class_lines)):
+                embed.add_field(name="🏷️ Class Roles" if number == 0 else "🏷️ Class Roles (cont.)", value=chunk, inline=False)
             embed.set_footer(text=f"Requested by {interaction.user.display_name}")
 
             await interaction.followup.send(embed=embed)
@@ -335,6 +337,23 @@ class CommandsCog(commands.Cog):
                         ),
                         inline=False
                     )
+                    boosts = ", ".join(f"{days} days +{percent}%" for days, percent in reversed(STREAK_BOOSTS))
+                    monthly = ", ".join(f"{hours}h {show_yen(cents(yen))}" for hours, _, yen in MONTHLY_ROLES)
+                    embed.add_field(
+                        name="💴 金, Ranks & Streaks",
+                        value=(
+                            "• Every hour of anime you log earns 1¥ (金). New ranks, the 💮 role, the monthly top 3, "
+                            "monthly roles and streak roles pay a bonus\n"
+                            f"• Monthly roles pay out on the 1st, then start over: {monthly}\n"
+                            "• Streaks: log anime on at least half the days of each stretch (days 1-7, 8-14, 15-21, "
+                            "22-30, then every 30 days). You can still log a day the day after\n"
+                            f"• Streaks boost the 金 you earn per hour: {boosts}\n"
+                            f"• Any past date can be logged, but anime from over {OLD_LOG_DAYS} days ago doesn't count "
+                            "for ranks, 金 or streaks\n"
+                            "• `/profile` shows your 金 and streak, and has a button for streak notifications"
+                        ),
+                        inline=False
+                    )
                     embed.add_field(
                         name="📊 Statistics & History",
                         value=(
@@ -343,7 +362,7 @@ class CommandsCog(commands.Cog):
                             "• `/log_library`: View library of all logged titles with aggregate stats\n"
                             "• `/log_stats`: Interactive statistics dashboard with filters and visualizations\n"
                             "• `/log_heatmap`: View your activity heatmap calendar\n"
-                            "• `/profile`: Generate an immersion profile card\n"
+                            "• `/profile`: Your rank, 金, streak and hours\n"
                             "• `/log_leaderboard`: View user leaderboard for different timeframes and media types\n"
                             "• `/log_server_leaderboard`: View server comparison leaderboard\n"
                             "• `/log_overview`: View server-wide and global immersion statistics"
@@ -502,6 +521,8 @@ class CommandsCog(commands.Cog):
                 status = "\nMonthly penalty/reward system: " + ("On" if system.guild_state(guild)["enabled"] else "Off")
             except Exception:
                 status = ""
+        role_total = len(INTERMEDIATE_ROLE_IDS) + len(MONTHLY_ROLES) + len(STREAK_ROLE_IDS)
+        role_set = role_total - len(EconomyCog.missing_role_ids())
         embed.add_field(
             name="🏅 Roles Currently Set",
             value=(
@@ -509,7 +530,8 @@ class CommandsCog(commands.Cog):
                 f"• {REWARD_THRESHOLD_HOURS}h+ logged in a month (reward): {role_text(REWARD_ROLE_ID)}\n"
                 f"• Under {PENALTY_THRESHOLD_HOURS}h logged in a month (punishment): {role_text(PENALTY_ROLE_ID)}\n"
                 f"• Logging ban (can't use /log_anime, MAL/AniList updates not counted): {role_text(LOG_BAN_ROLE_ID)}\n"
-                f"• {EXTENDED_CAP_HOURS}h a day from MAL/AniList instead of {DAILY_CAP_HOURS}h: {role_text(EXTENDED_CAP_ROLE_ID)}"
+                f"• {EXTENDED_CAP_HOURS}h a day from MAL/AniList instead of {DAILY_CAP_HOURS}h: {role_text(EXTENDED_CAP_ROLE_ID)}\n"
+                f"• Ranks in between, monthly and streak roles: {role_set} of {role_total} set"
                 f"{status}"
             ),
             inline=False,

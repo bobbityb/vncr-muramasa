@@ -91,6 +91,7 @@ async def load_extensions():
         # servers whose admins must not reach /manage_backups on the shared DB.
         'cogs.error_logging',
         'cogs.verification',  # Level quizzes (N5-Insane) that grant roles
+        'cogs.economy',  # 金, ranks in between, monthly roles, streaks (anime-bot only: overrides/economy.py)
         'cogs.consequences',  # Monthly anime penalty/reward roles (anime-bot only: overrides/consequences.py)
         'cogs.mal',  # MyAnimeList link, two-way sync (anime-bot only: overrides/mal.py)
         'cogs.anilist',  # AniList link, two-way sync (anime-bot only: overrides/anilist.py)
