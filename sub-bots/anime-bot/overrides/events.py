@@ -17,7 +17,7 @@ class EventsCog(ParentEventsCog):
     """Extended events cog with LJTA-specific welcome messages"""
     
     async def send_welcome_message(self, member: discord.Member, guild: discord.Guild):
-        """Send LJTA welcome message to new members with level quiz info"""
+        """Send LJTA welcome message to new members: how to log anime and what it earns them"""
         # Reload config from disk to pick up any web console changes
         if hasattr(self.bot, 'reload_config'):
             self.bot.reload_config()
@@ -37,38 +37,41 @@ class EventsCog(ParentEventsCog):
         embed = discord.Embed(
             title="Welcome to Learn Japanese Through Anime! 🎌",
             description=(
-                "We're a community dedicated to learning Japanese through anime immersion. "
-                "Whether you're just starting out or already on your journey, you'll find helpful resources and fellow learners here!"
+                "🌸 We're a community dedicated to learning Japanese through anime immersion. "
+                "Whether you're just starting out or already on your journey, you'll find helpful resources and fellow learners here!\n\u200b"
             ),
             color=0xFF69B4  # Pink color for anime theme
         )
 
-        # Level quizzes field
+        # (a "\u200b" line at the end of a text leaves some space before the next part)
         embed.add_field(
-            name="📚 Show off your level with our quizzes:",
+            name="📺 Log the anime you watch",
             value=(
-                "• Six Kotoba quizzes: N5, N4, N3, N2, N1 and Insane (N0)\n"
-                "• Each one you pass gives you its level role\n"
-                "• ✅ Unlimited attempts - No cooldown between tries!\n"
-                "• Use `/quizzes` to see all the commands"
+                "After watching, use `/log_anime` with the name and number of episodes:\n"
+                "✏️ `/log_anime name:Frieren episodes:3`\n\u200b"
             ),
             inline=False
         )
-
-        # Logging instructions field
         embed.add_field(
-            name="📺 Log the anime you watch:",
+            name="💴 Get paid for it",
             value=(
-                "• After watching, use `/log_anime` with the name and number of episodes\n"
-                "• Example: `/log_anime name:Frieren episodes:3`\n"
-                f"• Every hour you log earns you {YEN_PER_HOUR}¥ of 金, our server currency. Spend it in `/shop` on name "
-                "colors, streak protection and more, or bet it in quiz duels with `/challenge`\n"
-                "• Watched it earlier? Add the `date`. Any past date works, but anime from over 2 weeks "
-                "ago doesn't count towards your rank or earn 金\n"
-                "• Use MyAnimeList or AniList? Link it with `/mal link` or `/anilist link` and what you "
-                "mark as watched there gets logged automatically\n\n"
-                "Make sure to log the anime you watch! Or face the consequences..."
+                f"Every hour you log earns you {YEN_PER_HOUR}¥, our server currency.\n"
+                "🛍️ Spend it in `/shop` on name colors, streak protection and more\n"
+                "⚔️ Bet it in quiz duels with `/challenge`\n\u200b"
             ),
+            inline=False
+        )
+        embed.add_field(
+            name="🔗 Use MyAnimeList or AniList?",
+            value=(
+                "Link it with `/mal link` or `/anilist link`, and what you mark as watched there "
+                "gets logged automatically.\n\u200b"
+            ),
+            inline=False
+        )
+        embed.add_field(
+            name="⚠️ Make sure to log the anime you watch!",
+            value="Or face the consequences... 😈",
             inline=False
         )
 
