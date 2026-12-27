@@ -23,6 +23,8 @@ Streaks
 - A day counts if it's logged the same day or the day after (in the member's timezone), so
   logging "yesterday" works and brings back a streak that ended last night, but older days
   can't be filled in to build a streak.
+- Protected days (bought in /shop) are skipped when nothing is logged on them: they're not
+  missed, and they don't make the streak longer.
 - On the first start, members get the 金 for the logs and roles they already have.
 
 Month boundaries are UTC, like the penalty/reward/top 3 in consequences.py.
@@ -31,6 +33,7 @@ Month boundaries are UTC, like the penalty/reward/top 3 in consequences.py.
 import asyncio
 import logging
 import math
+import secrets
 from bisect import bisect_right
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -184,30 +187,31 @@ class Run:
     alive: bool
 
 
-def streak_runs(days: Set[date], last_closed: date) -> List[Run]:
+def streak_runs(days: Set[date], last_closed: date, protected: Set[date] = frozenset()) -> List[Run]:
     """Every streak in these logged days, oldest first; only the last can still be alive.
     Days after last_closed that aren't logged don't count as missed yet."""
     ordered, runs, i = sorted(days), [], 0
     while i < len(ordered):
-        start = last = ordered[i]
+        start = day = ordered[i]
         final_day = max(ordered[-1], last_closed)
-        missed, number, ended = 0, 1, None
-        while True:
-            day = start + timedelta(days=number - 1)
-            if day > final_day:
-                break
-            first, end = stretch_of(number)
-            if number == first:
-                missed = 0
-            if day in days:
-                last = day
-            elif day <= last_closed:
-                missed += 1
-                if missed > (end - first + 1) // 2:
-                    ended = day
-                    break
-            number += 1
-        runs.append(Run(start, (last - start).days + 1, ended is None))
+        length = number = missed = 0
+        ended = None
+        while day <= final_day:
+            logged = day in days
+            if logged or day not in protected:   # (a protected day without a log is skipped)
+                number += 1
+                first, end = stretch_of(number)
+                if number == first:
+                    missed = 0
+                if logged:
+                    length = number
+                elif day <= last_closed:
+                    missed += 1
+                    if missed > (end - first + 1) // 2:
+                        ended = day
+                        break
+            day += timedelta(days=1)
+        runs.append(Run(start, length, ended is None))
         if ended is None:
             break
         i = bisect_right(ordered, ended)
@@ -235,15 +239,15 @@ class Streak:
         return boost_for(self.days)
 
 
-def streak_of(days: Set[date], today: date) -> Streak:
+def streak_of(days: Set[date], today: date, protected: Set[date] = frozenset()) -> Streak:
     """today is the member's local date. A day counts as missed once it's over."""
     if not days:
         return Streak()
-    runs = streak_runs(days, today - timedelta(days=1))
+    runs = streak_runs(days, today - timedelta(days=1), protected)
     current = runs[-1] if runs[-1].alive else None
     streak = Streak(days=current.length if current else 0, best=max(r.length for r in runs), runs=runs)
     if current and today not in days:
-        streak.at_risk = not streak_runs(days, today)[-1].alive
+        streak.at_risk = not streak_runs(days, today, protected)[-1].alive
     return streak
 
 
@@ -286,6 +290,7 @@ class Facts:
     points: int = 0          # towards 金: seconds x (100 + boost %)
     month_seconds: int = 0   # this month
     days: Set[date] = field(default_factory=set)   # days that count towards streaks
+    protected: Set[date] = field(default_factory=set)   # days with streak protection
 
 
 # ---------------------------------------------------------------------------
@@ -330,6 +335,10 @@ class StreakNotifyButton(
             "🔕 Streak notifications are off. Your streak, its roles and its 金 boost keep working.",
             ephemeral=True,
         )
+
+
+class CannotPay(Exception):
+    """A payment that didn't happen. The text is meant for the member."""
 
 
 Send = Callable[..., Awaitable[Any]]
@@ -393,6 +402,12 @@ class EconomyCog(commands.Cog):
                     warned_day TEXT NOT NULL DEFAULT ''       -- last day they were warned
                 );
                 CREATE TABLE IF NOT EXISTS yen_settings (key TEXT PRIMARY KEY, value TEXT);
+                -- Days with streak protection (bought in /shop)
+                CREATE TABLE IF NOT EXISTS yen_protected (
+                    user_id TEXT NOT NULL,
+                    day TEXT NOT NULL,
+                    PRIMARY KEY (user_id, day)
+                );
             """)
             await db.commit()
 
@@ -443,6 +458,86 @@ class EconomyCog(commands.Cog):
             )
             await db.commit()
             return cur.rowcount > 0
+
+    async def spend(self, user_id: str, key: str, yen: float, already: str = "You already have this.") -> int:
+        """Take ¥ for something, if they have enough. The same key is never paid twice (`already`
+        is said then). Returns what they have left, in hundredths; raises CannotPay."""
+        async with self.lock:
+            return await self._spend(user_id, key, yen, already)
+
+    async def _spend(self, user_id: str, key: str, yen: float, already: str = "You already have this.") -> int:
+        """spend(), for callers that already hold the lock."""
+        balance = await self.balance(user_id, await self.load_facts(user_id))
+        async with aiosqlite.connect(self.db_path) as db:
+            async with db.execute("SELECT 1 FROM yen_ledger WHERE user_id = ? AND key = ?", (user_id, key)) as cur:
+                if await cur.fetchone():
+                    raise CannotPay(already)
+            if balance < cents(yen):
+                raise CannotPay(f"You don't have enough 金: this costs {show_yen(cents(yen))} and you have {show_yen(balance)}.")
+            await db.execute("INSERT INTO yen_ledger (user_id, key, amount, created_at) VALUES (?, ?, ?, ?)",
+                             (user_id, key, -cents(yen), now_utc().isoformat()))
+            await db.commit()
+        return balance - cents(yen)
+
+    async def take_back(self, user_id: str, key: str):
+        """Undo one ledger entry, e.g. a purchase that couldn't be carried out."""
+        await self._write("DELETE FROM yen_ledger WHERE user_id = ? AND key = ?", (user_id, key))
+
+    async def owned(self, user_id: str, prefix: str) -> Set[str]:
+        """What they've bought: the part after `prefix` of their ledger keys, e.g. owned(id, "color:")."""
+        async with aiosqlite.connect(self.db_path) as db:
+            async with db.execute("SELECT key FROM yen_ledger WHERE user_id = ? AND substr(key, 1, ?) = ?",
+                                  (user_id, len(prefix), prefix)) as cur:
+                return {key[len(prefix):] for (key,) in await cur.fetchall()}
+
+    async def transfer(self, sender: str, receiver: str, yen: int) -> int:
+        """Move ¥ from one member to another. Returns what the sender has left; raises CannotPay."""
+        key = f"pay:{secrets.token_hex(8)}"
+        async with self.lock:
+            left = await self._spend(sender, key, yen)
+            await self.award(receiver, key, yen)
+        return left
+
+    async def balance_of(self, user_id: str) -> int:
+        return await self.balance(user_id, await self.load_facts(user_id))
+
+    async def all_balances(self) -> Dict[str, int]:
+        """Everyone's 金 in hundredths of ¥."""
+        totals: Dict[str, int] = {}
+        async with aiosqlite.connect(self.immersion.db.db_path) as db:
+            async with db.execute(
+                f"""SELECT user_id, SUM(duration * (100 + COALESCE(json_extract({_META}, '$.yen_boost'), 0)))
+                    FROM immersion_activities
+                    WHERE media_type = 'anime' AND deleted_at IS NULL AND {COUNTED} GROUP BY user_id""",
+            ) as cur:
+                async for user_id, points in cur:
+                    totals[str(user_id)] = earned_whole_yen(int(points or 0)) * 100
+        async with aiosqlite.connect(self.db_path) as db:
+            async with db.execute("SELECT user_id, SUM(amount) FROM yen_ledger GROUP BY user_id") as cur:
+                async for user_id, amount in cur:
+                    totals[user_id] = totals.get(user_id, 0) + int(amount)
+        for blocked in await self.immersion.db.get_blacklisted_user_ids():
+            totals.pop(str(blocked), None)
+        return totals
+
+    async def protect_streak(self, member: discord.Member, days: int, yen: float) -> date:
+        """Sell `days` days of streak protection, from today (or from after the days already
+        logged or protected). Returns the last protected day; raises CannotPay."""
+        user_id, guild_id = str(member.id), str(member.guild.id)
+        async with self.lock:
+            facts, streak = await self.read(user_id, guild_id)
+            if not streak.days:
+                raise CannotPay("You don't have a streak to protect right now. Log some anime to start one first.")
+            today = await self.local_today(user_id, guild_id)
+            first = max([today, *(day + timedelta(days=1) for day in facts.protected)])
+            if first == today and today in facts.days:
+                first += timedelta(days=1)   # today is already logged
+            await self._spend(user_id, f"protect:{secrets.token_hex(8)}", yen)
+            async with aiosqlite.connect(self.db_path) as db:
+                await db.executemany("INSERT OR IGNORE INTO yen_protected (user_id, day) VALUES (?, ?)",
+                                     [(user_id, (first + timedelta(days=n)).isoformat()) for n in range(days)])
+                await db.commit()
+            return first + timedelta(days=days - 1)
 
     async def ledger_total(self, user_id: str) -> int:
         async with aiosqlite.connect(self.db_path) as db:
@@ -498,6 +593,9 @@ class EconomyCog(commands.Cog):
                 for (day,) in await cur.fetchall():
                     if day:
                         facts.days.add(date.fromisoformat(day))
+        async with aiosqlite.connect(self.db_path) as db:
+            async with db.execute("SELECT day FROM yen_protected WHERE user_id = ?", (user_id,)) as cur:
+                facts.protected = {date.fromisoformat(day) for (day,) in await cur.fetchall()}
         return facts
 
     async def local_today(self, user_id: str, guild_id: Optional[str]) -> date:
@@ -550,7 +648,7 @@ class EconomyCog(commands.Cog):
 
     async def read(self, user_id: str, guild_id: Optional[str]) -> Tuple[Facts, Streak]:
         facts = await self.load_facts(user_id)
-        return facts, streak_of(facts.days, await self.local_today(user_id, guild_id))
+        return facts, streak_of(facts.days, await self.local_today(user_id, guild_id), facts.protected)
 
     async def balance(self, user_id: str, facts: Facts) -> int:
         """Their 金 in hundredths of ¥."""
@@ -569,10 +667,11 @@ class EconomyCog(commands.Cog):
         if ago > OLD_LOG_DAYS:
             activity.set_meta("no_level", True)
             return
-        days = (await self.load_facts(user_id)).days
+        facts = await self.load_facts(user_id)
+        days = facts.days
         if ago <= 1 and activity.duration > 0:
             days = days | {min(day, today)}   # this log counts for its own streak
-        activity.set_meta("yen_boost", streak_of(days, today).boost)
+        activity.set_meta("yen_boost", streak_of(days, today, facts.protected).boost)
 
     async def log_field(self, activity) -> Optional[Tuple[str, str]]:
         """The 金 section of the log message: what this log earned, and the new total."""
@@ -769,16 +868,16 @@ class EconomyCog(commands.Cog):
                 await self.settle(user_id, facts, streak)
                 state = await self.member_state(user_id) or {}
                 tier = monthly_tier(facts.month_seconds)
-                await self.apply_roles(member, tier, streak)
                 await self.remember(user_id, tier, streak)
                 if not state.get("streak_notify", 1):
-                    continue
-                if state.get("streak_role") and not streak.role_days:
+                    pass
+                elif state.get("streak_role") and not streak.role_days:
                     ended.append((member, state["streak_days"]))
                 elif streak.role_days and streak.at_risk and state.get("warned_day") != local.date().isoformat():
                     await self.update_state(user_id, warned_day=local.date().isoformat())
                     day_ends = datetime.combine(local.date() + timedelta(days=1), datetime.min.time(), tzinfo=tz)
                     warn.append((member, streak, int(day_ends.timestamp())))
+            await self.apply_roles(member, tier, streak)   # (outside the lock: Discord can be slow)
         channel = guild.get_channel(STREAK_CHANNEL_ID)
         if channel is None:
             return

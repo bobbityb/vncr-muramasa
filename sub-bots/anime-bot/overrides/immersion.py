@@ -58,6 +58,7 @@ from utils.immersion_models import Activity, ActivityType, MediaType
 from .economy import (
     ALL_RANK_BONUSES, INTERMEDIATE_ROLE_IDS, StreakNotifyButton, cents, show_yen,
 )
+from .shop import WardrobeButton
 
 # Any past date can be logged; anime from over 2 weeks ago doesn't count for ranks (economy.py)
 DATE_HELP = "Date of activity, e.g. 'yesterday', '-2', '2026-05-30'. Defaults to today. Any past date works."
@@ -985,8 +986,11 @@ class ImmersionCog(ParentImmersionCog):
                 return f"{days} day" if days == 1 else f"{days} days"
 
             boost = f" (+{streak.boost}% 金)" if streak.boost else ""
+            today = await economy.local_today(user_id, str(guild.id))
+            shield = max((day for day in facts.protected if day >= today), default=None)
+            shield = f"\n🧊 Protected until {shield:%d %B}" if shield and streak.days else ""
             embed.add_field(name="金", value=show_yen(yen_balance), inline=True)
-            embed.add_field(name="🔥 Current Streak", value=days_text(streak.days) + boost, inline=True)
+            embed.add_field(name="🔥 Current Streak", value=days_text(streak.days) + boost + shield, inline=True)
             embed.add_field(name="🏆 Best Streak", value=days_text(streak.best), inline=True)
 
         # Class Progress: only their current rank
@@ -1002,10 +1006,11 @@ class ImmersionCog(ParentImmersionCog):
         # Simplified footer
         embed.set_footer(text=f"Profile • {total_hours:.1f}h logged", icon_url=avatar_url)
 
-        # On your own profile: the button that turns streak notifications off or on
+        # On your own profile: buttons for streak notifications and the wardrobe
         if economy is not None and target_member.id == interaction.user.id:
             view = discord.ui.View(timeout=None)
             view.add_item(StreakNotifyButton(target_member.id, await economy.streak_notifications(user_id)))
+            view.add_item(WardrobeButton(target_member.id))
             await interaction.followup.send(embed=embed, view=view)
         else:
             await interaction.followup.send(embed=embed)

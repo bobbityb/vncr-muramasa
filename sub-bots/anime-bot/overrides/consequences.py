@@ -299,11 +299,11 @@ class ConsequencesCog(commands.Cog):
         logger.info(f"[Consequences] Penalized {member} ({member.id}): {reason}")
         return None
 
-    async def release(self, state: dict, member: discord.Member) -> Optional[str]:
+    async def release(self, state: dict, member: discord.Member, reason: str = f"Logged {RELEASE_HOURS}h of anime") -> Optional[str]:
         role = member.guild.get_role(PENALTY_ROLE_ID)
         if role and role in member.roles:
             try:
-                await member.remove_roles(role, reason=f"Logged {RELEASE_HOURS}h of anime")
+                await member.remove_roles(role, reason=reason)
             except discord.HTTPException as e:
                 logger.error(f"[Consequences] Can't remove penalty role from {member}: {e}")
                 return f"I couldn't remove the penalty role ({e})."
