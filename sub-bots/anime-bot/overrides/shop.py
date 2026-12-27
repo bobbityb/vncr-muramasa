@@ -2,6 +2,7 @@
 LJTA (Learn Japanese Through Anime) - what 金 can be spent on (anime bot only)
 
 - /shop: colors, access to channels, and streak protection. Only the member sees it.
+  /manage_shop (admins) posts a message with buttons that open it, e.g. in a read-only channel.
 - Wardrobe (button in /profile): wear or take off any color they own.
 - /pay, /yen_leaderboard, /bail, /mute, and /manage_yen for admins.
 
@@ -35,23 +36,36 @@ logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # SETTINGS - edit prices, colors, channels and messages here.
-# (A color's first word is its ID in the database: change names and hex codes freely, but
-# keep the ID, or members lose that color.)
+# (A color's first word is its ID in the database: change everything else freely, but keep the
+# ID, or members lose that color. The Japanese name is also the role's name.)
 # ---------------------------------------------------------------------------
 SIMPLE_COLOR_YEN = 5
 RARE_COLOR_YEN = 100
 CUSTOM_ROLE_YEN = 300
+# Kept away from plain red, orange, yellow, green, blue, purple, pink...: those roles are free.
 SIMPLE_COLORS = [
-    ("sakura", "Sakura Pink", 0xFFB7C5), ("sora", "Sora Blue", 0x7EC8E3), ("matcha", "Matcha", 0xA8C66C),
-    ("fuji", "Wisteria", 0xB19CD9), ("momo", "White Peach", 0xFFCBA4), ("yuzu", "Yuzu", 0xF4E04D),
-    ("ramune", "Ramune", 0x8DE0D0), ("momiji", "Autumn Maple", 0xE2725B), ("ajisai", "Hydrangea", 0x7C8CDE),
-    ("kinako", "Kinako", 0xD8B47A),
+    ("haizakura", "灰桜", "はいざくら", "Ash cherry blossom", 0xD1B0BF),
+    ("matcha", "抹茶色", "まっちゃいろ", "Matcha", 0xB6CA62),
+    ("fujinezumi", "藤鼠", "ふじねずみ", "Wisteria gray", 0xA894CA),
+    ("wasurenagusa", "勿忘草色", "わすれなぐさいろ", "Forget-me-not", 0x8AB0F3),
+    ("azuki", "小豆色", "あずきいろ", "Red bean", 0xC07278),
+    ("ame", "飴色", "あめいろ", "Candy glaze", 0xCFA161),
+    ("ama", "亜麻色", "あまいろ", "Flax", 0xD1CFB6),
+    ("wasabi", "山葵色", "わさびいろ", "Wasabi", 0x93B67E),
+    ("sango", "珊瑚色", "さんごいろ", "Coral", 0xF79A8A),
+    ("hakka", "薄荷色", "はっかいろ", "Mint", 0xA8EEC1),
 ]
 RARE_COLORS = [
-    ("shibuya", "Neon Shibuya", 0xFF2FD0), ("bloodmoon", "Blood Moon", 0xE0263A), ("ultraviolet", "Ultraviolet", 0x9A2EFF),
-    ("foxfire", "Foxfire", 0xFF7A00), ("poison", "Poison Lime", 0xB4FF00), ("denki", "Electric Cyan", 0x00F0FF),
-    ("gold", "Molten Gold", 0xFFC61A), ("abyss", "Abyssal Blue", 0x3D5AFE), ("silver", "Phantom Silver", 0xC9D6DF),
-    ("jade", "Jade Dragon", 0x00D68F),
+    ("hotarubi", "蛍火", "ほたるび", "Firefly glow", 0xB9FF5F),
+    ("kyokko", "極光", "きょっこう", "Aurora", 0x46FFB7),
+    ("yozakura", "夜桜", "よざくら", "Cherry blossoms at night", 0xD765CF),
+    ("higanbana", "彼岸花", "ひがんばな", "Red spider lily", 0xFF5377),
+    ("shiden", "紫電", "しでん", "Violet lightning", 0x977DFF),
+    ("hyoga", "氷河", "ひょうが", "Glacier", 0xA3EEFF),
+    ("gekko", "月虹", "げっこう", "Moonbow", 0xC9CCFF),
+    ("shiranui", "不知火", "しらぬい", "Phantom sea fire", 0xFFBB83),
+    ("byakuya", "白夜", "びゃくや", "Midnight sun", 0xFFF2B0),
+    ("kocho", "胡蝶", "こちょう", "Butterfly", 0xEBA4FF),
 ]
 CAGE_CHANNEL_ID, CAGE_YEN = 1566282395752071230, 10
 STAFF_CHANNEL_ID, STAFF_YEN = 1416811078658162869, 500
@@ -61,10 +75,10 @@ MUTE_SECONDS_PER_YEN = 5
 MUTES_PER_DAY = 2
 MUTE_MAX = timedelta(days=28)              # Discord's limit for timeouts
 
-PAY_MESSAGE = "💸 {sender} paid {receiver} {yen}!"
-BAIL_MESSAGE = "🔓 {user} posted bail for {target} ({yen}). Welcome back to society!"
-BAIL_SELF_MESSAGE = "🔓 {user} paid their own bail ({yen}) and walks free!"
-MUTE_MESSAGE = "🔇 {user} paid {yen} to silence {target} for {time}!"
+PAY_MESSAGE = "{sender} paid {receiver} {yen}!"
+BAIL_MESSAGE = "{user} posted bail for {target} ({yen}). Welcome back to society!"
+BAIL_SELF_MESSAGE = "{user} paid their own bail ({yen}) and walks free!"
+MUTE_MESSAGE = "{user} paid {yen} to silence {target} for {time}!"
 
 
 @dataclass(frozen=True)
@@ -78,8 +92,9 @@ class Item:
 
 
 COLORS: Dict[str, Item] = {
-    key: Item("color", key, name, yen, f"#{value:06X}", value)
-    for group, yen in ((SIMPLE_COLORS, SIMPLE_COLOR_YEN), (RARE_COLORS, RARE_COLOR_YEN)) for key, name, value in group
+    key: Item("color", key, name, yen, f"{reading} · {english}", value)
+    for group, yen in ((SIMPLE_COLORS, SIMPLE_COLOR_YEN), (RARE_COLORS, RARE_COLOR_YEN))
+    for key, name, reading, english, value in group
 }
 ACCESS: Dict[str, Tuple[int, Item]] = {
     "cage": (CAGE_CHANNEL_ID, Item("access", "cage", "Access to the cage", CAGE_YEN, "Read and write there, for good")),
@@ -102,15 +117,17 @@ def color_chart() -> bytes:
     fonts = Path(__file__).resolve().parents[3] / "assets" / "fonts"
     title = ImageFont.truetype(str(fonts / "NotoSansJP-Bold.ttf"), 26)
     text = ImageFont.truetype(str(fonts / "NotoSansJP-Bold.ttf"), 30)
-    image = Image.new("RGB", (900, 590), (0x31, 0x33, 0x38))   # Discord's dark background
+    small = ImageFont.truetype(str(fonts / "NotoSansJP-Regular.ttf"), 18)
+    image = Image.new("RGB", (900, 790), (0x31, 0x33, 0x38))   # Discord's dark background
     draw = ImageDraw.Draw(image)
     for column, (group, yen) in enumerate(((SIMPLE_COLORS, SIMPLE_COLOR_YEN), (RARE_COLORS, RARE_COLOR_YEN))):
         x = 40 + column * 440
         draw.text((x, 18), f"{yen}¥ each", font=title, fill=(0xB5, 0xBA, 0xC1))
-        for row, (_, name, value) in enumerate(group):
-            y, rgb = 68 + row * 51, ((value >> 16) & 255, (value >> 8) & 255, value & 255)
-            draw.ellipse((x, y + 5, x + 34, y + 39), fill=rgb)
-            draw.text((x + 50, y), name, font=text, fill=rgb)
+        for row, (_, name, reading, english, value) in enumerate(group):
+            y, rgb = 66 + row * 71, ((value >> 16) & 255, (value >> 8) & 255, value & 255)
+            draw.ellipse((x, y + 12, x + 40, y + 52), fill=rgb)
+            draw.text((x + 58, y), name, font=text, fill=rgb)
+            draw.text((x + 58, y + 39), f"{reading}  {english}", font=small, fill=(0xB5, 0xBA, 0xC1))
     out = io.BytesIO()
     image.save(out, "PNG")
     return out.getvalue()
@@ -146,10 +163,10 @@ def pings(*members) -> discord.AllowedMentions:
 class ShopView(discord.ui.View):
     """Category menu, then the category's items, then Buy."""
 
-    def __init__(self, cog: "ShopCog", member: discord.Member):
+    def __init__(self, cog: "ShopCog", member: discord.Member, category: Optional[str] = None):
         super().__init__(timeout=600)
         self.cog, self.member = cog, member
-        self.category: Optional[str] = None
+        self.category = category
         self.item: Optional[Item] = None
         self.result = ""
         self.pick_category.options = [
@@ -249,6 +266,27 @@ class ShopView(discord.ui.View):
         await self.show(interaction)
 
 
+class ShopButton(discord.ui.DynamicItem[discord.ui.Button], template=r"shop:(?P<category>colors|permissions|streak)"):
+    """On the posted shop message: opens the shop for whoever presses it, so only they see it.
+    Keeps working after the bot restarts, and for people who can't write in the channel."""
+
+    def __init__(self, category: str):
+        emoji, name, *_ = CATEGORIES[category]
+        super().__init__(discord.ui.Button(label=name, emoji=emoji, style=discord.ButtonStyle.primary, custom_id=f"shop:{category}"))
+        self.category = category
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match):
+        return cls(match["category"])
+
+    async def callback(self, interaction: discord.Interaction):
+        shop = interaction.client.get_cog("ShopCog")
+        if shop is None:
+            await interaction.response.send_message("The shop isn't available right now.", ephemeral=True)
+        else:
+            await shop.open(interaction, self.category)
+
+
 # ---------------------------------------------------------------------------
 # Wardrobe (from the button in /profile)
 # ---------------------------------------------------------------------------
@@ -327,7 +365,7 @@ class ShopCog(commands.Cog):
         self._chart: Optional[bytes] = None
 
     async def cog_load(self):
-        self.bot.add_dynamic_items(WardrobeButton)
+        self.bot.add_dynamic_items(WardrobeButton, ShopButton)
 
     @property
     def economy(self):
@@ -482,10 +520,61 @@ class ShopCog(commands.Cog):
     @app_commands.command(name="shop", description="Spend your 金 on colors, channel access and streak protection")
     @app_commands.guild_only()
     async def shop(self, interaction: discord.Interaction):
+        await self.open(interaction)
+
+    async def open(self, interaction: discord.Interaction, category: Optional[str] = None):
+        if not await self.ready(interaction):
+            return
+        # thinking=True: after a button, this answers with a new private message instead of
+        # editing the message the button is on
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        await ShopView(self, interaction.user, category).show(interaction)
+
+    @app_commands.command(name="manage_shop", description="[ADMIN] Post the shop in a channel, with buttons everyone can use")
+    @app_commands.default_permissions(administrator=True)
+    @app_commands.guild_only()
+    @app_commands.describe(channel="Where to post it (empty: this channel). The shop message posted before is removed")
+    async def manage_shop(self, interaction: discord.Interaction, channel: Optional[discord.TextChannel] = None):
+        if not interaction.user.guild_permissions.administrator:
+            await interaction.response.send_message("You need administrator permission for this.", ephemeral=True)
+            return
         if not await self.ready(interaction):
             return
         await interaction.response.defer(ephemeral=True)
-        await ShopView(self, interaction.user).show(interaction)
+        channel = channel or interaction.channel
+        about = {
+            "colors": f"a new color for your name, {SIMPLE_COLOR_YEN}¥ or {RARE_COLOR_YEN}¥",
+            "permissions": f"access to the cage for {CAGE_YEN}¥ or the staff chat for {STAFF_YEN}¥",
+            "streak": f"protection for days off, from {min(yen for _, yen in PROTECTION)}¥",
+        }
+        embed = discord.Embed(
+            title="🏮 Shop", color=0xE8B923,
+            description="Spend the 金 you earn by logging anime. Press a button to open that part of the shop; only you will see it.\n\n"
+            + "\n".join(f"{emoji} {name}: {about[key]}" for key, (emoji, name, *_) in CATEGORIES.items())
+            + "\n\n`/profile` shows how much 金 you have.")
+        embed.set_image(url="attachment://colors.png")
+        view = discord.ui.View(timeout=None)
+        for category in CATEGORIES:
+            view.add_item(ShopButton(category))
+        try:
+            message = await channel.send(embed=embed, view=view, file=discord.File(io.BytesIO(await self.chart()), filename="colors.png"))
+        except discord.HTTPException as e:
+            logger.warning(f"[Shop] Can't post the shop in {channel.id}: {e}")
+            await interaction.followup.send(f"I couldn't post in {channel.mention}. I need to be able to see it, send messages, "
+                                            "embed links and attach files there.", ephemeral=True)
+            return
+        old = await self.economy.get_setting("shop_message")
+        await self.economy.set_setting("shop_message", f"{channel.id},{message.id}")
+        if old:
+            old_channel, old_message = (int(part) for part in old.split(","))
+            place = interaction.guild.get_channel(old_channel)
+            if place is not None:
+                try:
+                    await place.get_partial_message(old_message).delete()
+                except discord.HTTPException:
+                    pass   # already deleted
+        await interaction.followup.send(f"✅ The shop is now in {channel.mention}. People can use its buttons even if they can't "
+                                        "write there.", ephemeral=True)
 
     @app_commands.command(name="pay", description="Give some of your 金 to another member")
     @app_commands.guild_only()

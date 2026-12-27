@@ -24,6 +24,7 @@ from cogs.immersion import ANIME_CLASS_ROLE_DEFINITIONS  # noqa: E402
 from .consequences import PENALTY_ROLE_ID, REWARD_ROLE_ID, TOP_ROLE_IDS, PENALTY_THRESHOLD_HOURS, REWARD_THRESHOLD_HOURS  # noqa: E402
 from .immersion import LOG_BAN_ROLE_ID  # noqa: E402
 from .economy import INTERMEDIATE_ROLE_IDS, MONTHLY_ROLES, OLD_LOG_DAYS, STREAK_BOOSTS, STREAK_ROLE_IDS, EconomyCog, cents, show_yen  # noqa: E402
+from .duels import CHALLENGES_PER_DAY  # noqa: E402
 from .shop import BAIL_YEN, CAGE_CHANNEL_ID, MUTES_PER_DAY, MUTE_SECONDS_PER_YEN  # noqa: E402
 from .list_sync import LOG_CHANNEL_ID as MAL_LOG_CHANNEL_ID, DAILY_CAP_HOURS, EXTENDED_CAP_HOURS, EXTENDED_CAP_ROLE_ID  # noqa: E402
 
@@ -360,7 +361,7 @@ class CommandsCog(commands.Cog):
                         value=(
                             "• `/shop`: Colors for your name, channel access and streak protection\n"
                             "• `/pay`: Give 金 to another member\n"
-                            "• `/challenge`: Duel someone in a Kotoba quiz, the winner takes the loser's bet\n"
+                            f"• `/challenge`: Duel one or more members in a Kotoba quiz, the winner takes the others' bets (up to {CHALLENGES_PER_DAY} times a day)\n"
                             f"• `/bail`: Free someone (or yourself) from <#{CAGE_CHANNEL_ID}> for {BAIL_YEN}¥\n"
                             f"• `/mute`: Time someone out, 1¥ for every {MUTE_SECONDS_PER_YEN} seconds, up to {MUTES_PER_DAY} times a day\n"
                             "• `/yen_leaderboard`: See who has the most 金\n"
