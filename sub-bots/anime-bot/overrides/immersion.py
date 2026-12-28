@@ -59,6 +59,7 @@ from .economy import (
     ALL_RANK_BONUSES, INTERMEDIATE_ROLE_IDS, StreakNotifyButton, cents, show_yen,
 )
 from .shop import WardrobeButton
+from .stocks import StocksButton
 
 # Any past date can be logged; anime from over 2 weeks ago doesn't count for ranks (economy.py)
 DATE_HELP = "Date of activity, e.g. 'yesterday', '-2', '2026-05-30'. Defaults to today. Any past date works."
@@ -881,11 +882,12 @@ class ImmersionCog(ParentImmersionCog):
         if joined:
             embed.set_footer(text=f"Member for {_format_timespan(datetime.now(timezone.utc) - joined)}")
 
-        # On your own profile: buttons for streak notifications and the wardrobe
+        # On your own profile: buttons for streak notifications, the wardrobe and stocks
         if economy is not None and target_member.id == interaction.user.id:
             view = discord.ui.View(timeout=None)
             view.add_item(StreakNotifyButton(target_member.id, await economy.streak_notifications(user_id)))
             view.add_item(WardrobeButton(target_member.id))
+            view.add_item(StocksButton(target_member.id))
             await interaction.followup.send(embed=embed, view=view)
         else:
             await interaction.followup.send(embed=embed)

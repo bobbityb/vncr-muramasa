@@ -94,6 +94,7 @@ async def load_extensions():
         'cogs.economy',  # 金, ranks in between, monthly roles, streaks (anime-bot only: overrides/economy.py)
         'cogs.shop',  # /shop, /pay, /bail, /mute, wardrobe, 金 leaderboard (anime-bot only: overrides/shop.py)
         'cogs.duels',  # /challenge: Kotoba quiz duels for 金 (anime-bot only: overrides/duels.py)
+        'cogs.stocks',  # /stocks: shares of airing anime, priced by AniList views (anime-bot only: overrides/stocks.py)
         'cogs.consequences',  # Monthly anime penalty/reward roles (anime-bot only: overrides/consequences.py)
         'cogs.mal',  # MyAnimeList link, two-way sync (anime-bot only: overrides/mal.py)
         'cogs.anilist',  # AniList link, two-way sync (anime-bot only: overrides/anilist.py)

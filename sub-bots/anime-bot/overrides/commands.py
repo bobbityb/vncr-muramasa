@@ -362,10 +362,11 @@ class CommandsCog(commands.Cog):
                             "• `/shop`: Colors for your name, channel access and streak protection\n"
                             "• `/pay`: Give 金 to another member\n"
                             f"• `/challenge`: Duel one or more members in a Kotoba quiz, the winner takes the others' bets (up to {CHALLENGES_PER_DAY} times a day)\n"
+                            "• `/stocks`: Buy and sell shares of airing anime. Prices follow each anime's views on AniList\n"
                             f"• `/bail`: Free someone (or yourself) from <#{CAGE_CHANNEL_ID}> for {BAIL_YEN}¥\n"
                             f"• `/mute`: Time someone out, 1¥ for every {MUTE_SECONDS_PER_YEN} seconds, up to {MUTES_PER_DAY} times a day\n"
                             "• `/yen_leaderboard`: See who has the most 金\n"
-                            "• `/profile` has a Wardrobe button to change or take off your colors"
+                            "• `/profile` has buttons for your wardrobe (your colors) and your stocks"
                         ),
                         inline=False
                     )
