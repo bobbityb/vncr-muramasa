@@ -3816,6 +3816,13 @@ class ImmersionCog(commands.Cog):
         """Extra (name, value) fields for the log message, after the progress section."""
         return []
 
+    async def _chart_goal(self, user_id: str, guild: Optional[discord.Guild]) -> Optional[Any]:
+        """Something to aim for in the /log_stats line chart, handed to _draw_chart_goal."""
+        return None
+
+    def _draw_chart_goal(self, ax, goal: Any, ends: Dict[str, float], last_x: int) -> None:
+        """Draw what _chart_goal returned. ends: where each media type's line ends, in hours."""
+
     async def _anime_episodes_logged(self, user_id: str, title: str, anilist_id: Optional[Any]) -> int:
         """Episodes of one anime the member has logged so far (same AniList entry, or same title)."""
         import aiosqlite
@@ -5591,7 +5598,8 @@ class ImmersionCog(commands.Cog):
         username: str,
         media_type: Optional[str] = None,
         activity_type: Optional[str] = None,
-        metric: str = "duration"
+        metric: str = "duration",
+        guild: Optional[discord.Guild] = None
     ) -> Optional[io.BytesIO]:
         """Generate a cumulative progress line chart showing progress over time by media type
 
@@ -5652,6 +5660,8 @@ class ImmersionCog(commands.Cog):
                 logger.warning("No activities after filtering")
                 return None
             
+            goal = await self._chart_goal(user_id, guild) if metric == "duration" else None
+
             # Move CPU-intensive matplotlib work to thread pool (prevents blocking event loop)
             loop = asyncio.get_event_loop()
             chart_bytes = await loop.run_in_executor(
@@ -5661,7 +5671,8 @@ class ImmersionCog(commands.Cog):
                 username,
                 metric,
                 start_date,
-                end_date
+                end_date,
+                goal
             )
             
             if not chart_bytes:
@@ -5679,7 +5690,8 @@ class ImmersionCog(commands.Cog):
         username: str,
         metric: str,
         start_date: datetime,
-        end_date: datetime
+        end_date: datetime,
+        goal: Optional[Any] = None
     ) -> Optional[bytes]:
         """Synchronous chart generation (runs in thread pool)
         
@@ -5765,6 +5777,7 @@ class ImmersionCog(commands.Cog):
             ax.set_facecolor('#2C2F33')
             
             lines_plotted = 0
+            ends = {}
             for media_type_key, daily_values in media_daily_values.items():
                 cumulative_values = []
                 total = 0
@@ -5780,10 +5793,14 @@ class ImmersionCog(commands.Cog):
                     ax.plot(range(len(sorted_dates)), cumulative_values, 
                            color=color, linewidth=2.5, label=display_name, alpha=0.9)
                     lines_plotted += 1
+                    ends[media_type_key] = cumulative_values[-1]
             
             if lines_plotted == 0:
                 plt.close(fig)
                 return None
+            
+            if goal is not None:
+                self._draw_chart_goal(ax, goal, ends, len(sorted_dates) - 1)
             
             # Handle possessive apostrophe
             possessive = f"{username}'" if username.endswith('s') else f"{username}'s"
@@ -9202,7 +9219,8 @@ class InteractiveStatsView(discord.ui.View):
                 username=self.target_user.display_name,
                 media_type=self.media_type,
                 activity_type=self.activity_type,
-                metric=self.metric
+                metric=self.metric,
+                guild=getattr(self.target_user, "guild", None)
             )
             
             if chart_buffer:
