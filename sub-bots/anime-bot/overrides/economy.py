@@ -402,6 +402,8 @@ class EconomyCog(commands.Cog):
                     warned_day TEXT NOT NULL DEFAULT ''       -- last day they were warned
                 );
                 CREATE TABLE IF NOT EXISTS yen_settings (key TEXT PRIMARY KEY, value TEXT);
+                -- Members who can only write in Japanese (/japanese_only)
+                CREATE TABLE IF NOT EXISTS yen_japanese_only (user_id TEXT PRIMARY KEY, until TEXT NOT NULL);
                 -- Members with a nickname someone else paid for (/rename), and the one they had before
                 CREATE TABLE IF NOT EXISTS yen_nicknames (
                     user_id TEXT PRIMARY KEY,

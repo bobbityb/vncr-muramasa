@@ -78,6 +78,8 @@ MUTE_SECONDS_PER_YEN = 5
 MUTES_PER_DAY = 2
 MUTE_MAX = timedelta(days=28)              # Discord's limit for timeouts
 RENAME_YEN = 5
+EMOJI_YEN = 100                            # this and the next line: perks.py
+JAPANESE_ONLY_YEN, JAPANESE_ONLY_HOURS = 10, 24
 
 PAY_MESSAGE = "{sender} paid {receiver} {yen}!"
 BAIL_MESSAGE = "{user} posted bail for {target} ({yen}). Welcome back to society!"
@@ -119,7 +121,7 @@ PROTECT: List[Item] = [
 CATEGORIES = {
     "colors": ("🎨", "Colors", "A new color for your name", list(COLORS.values())),
     "profile": ("🖼️", "Profile", "A new color for your profile", list(PROFILE_COLORS.values())),
-    "permissions": ("🔑", "Permissions", "Channel access, bail, mute and rename", [item for _, item in ACCESS.values()]),
+    "permissions": ("🔑", "Permissions", "Channel access, an emoji, and pranks", [item for _, item in ACCESS.values()]),
     "streak": ("🧊", "Streak", "Protect your streak on days off", PROTECT),
 }
 
@@ -225,12 +227,15 @@ class ShopView(discord.ui.View):
             elif self.category == "permissions":
                 embed.description = "\n".join(
                     [f"• {item.name} (<#{channel_id}>): {item.yen}¥" for channel_id, item in ACCESS.values()]
-                    + ["", "Three commands also cost 金:",
+                    + ["", "These commands also cost 金:",
                        f"• `/bail`: free someone (or yourself) from <#{CAGE_CHANNEL_ID}> for {BAIL_YEN}¥",
                        f"• `/mute`: time someone out. You choose how long: 1¥ for every {MUTE_SECONDS_PER_YEN} seconds, "
                        f"up to {MUTES_PER_DAY} times a day",
                        f"• `/rename`: give someone a new nickname for {RENAME_YEN}¥. It stays until someone pays {RENAME_YEN}¥ to change it "
-                       "or to give them their old name back"])
+                       "or to give them their old name back",
+                       f"• `/japanese_only`: for {JAPANESE_ONLY_HOURS} hours, someone's messages are deleted unless they're in Japanese, "
+                       f"for {JAPANESE_ONLY_YEN}¥",
+                       f"• `/emoji`: add an emoji of your choice to the server for {EMOJI_YEN}¥"])
             else:
                 facts, streak = await economy.read(user_id, str(self.member.guild.id))
                 today = await economy.local_today(user_id, str(self.member.guild.id))
