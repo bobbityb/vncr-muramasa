@@ -389,7 +389,7 @@ class CommandsCog(commands.Cog):
                             "• `/log_library`: View library of all logged titles with aggregate stats\n"
                             "• `/log_stats`: Interactive statistics dashboard with filters and visualizations\n"
                             "• `/log_heatmap`: View your activity heatmap calendar\n"
-                            "• `/profile`: Your rank, 金, streak and hours\n"
+                            "• `/profile`: Your rank, 金, streak and hours, with links to your AniList and MyAnimeList\n"
                             "• `/log_leaderboard`: View user leaderboard for different timeframes and media types\n"
                             "• `/log_server_leaderboard`: View server comparison leaderboard\n"
                             "• `/log_overview`: View server-wide and global immersion statistics"

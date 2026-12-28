@@ -38,6 +38,7 @@ from typing import Dict, Any, Optional, Union, List, Tuple
 import copy
 import logging
 import asyncio
+from urllib.parse import quote
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +74,21 @@ LOG_BAN_MESSAGE = "Uh oh! It seems like you've been naughty and aren't allowed t
 def _hours_text(seconds: int) -> str:
     """63.5h, 100h, 1,250h (rounded down, so a rank never looks reached too early)"""
     return f"{seconds // 360 / 10:,.1f}".removesuffix(".0") + "h"
+
+
+def _share_text(part: int, total: int) -> str:
+    """89% of immersion"""
+    percent = part / total * 100
+    if 0 < percent < 1:
+        return "under 1% of immersion"
+    return f"{99 if 99 < percent < 100 else round(percent)}% of immersion"
+
+
+def _about_days(days: float) -> str:
+    """about 25 days, about 4 months"""
+    size, unit = next(((size, unit) for size, unit in ((365, "year"), (30.4, "month")) if days >= 2 * size), (1, "day"))
+    number = max(1, round(days / size))
+    return f"about {number:,} {unit}{'' if number == 1 else 's'}"
 
 
 class ImmersionCog(ParentImmersionCog):
@@ -773,16 +789,32 @@ class ImmersionCog(ParentImmersionCog):
         }
 
     @staticmethod
-    def _road_to_next_rank(seconds: int, current: Optional[Dict[str, Any]], next_rank: Optional[Dict[str, Any]]) -> str:
-        """The progress bar in /profile, from the current rank to the next."""
+    def _road_to_next_rank(
+        seconds: int, current: Optional[Dict[str, Any]], next_rank: Optional[Dict[str, Any]], pace: float = 0,
+    ) -> str:
+        """The progress bar in /profile, from the current rank to the next. pace = seconds of anime a day."""
         if next_rank is None:
-            return f"{'▰' * 10} **100%**\n-# {_hours_text(seconds)} · the highest rank there is"
+            return f"{'▰' * 20} **100%**\n-# {_hours_text(seconds)} anime · the highest rank there is"
         start = int((current or {}).get("min_hours", 0) * 3600)
         goal = int(next_rank["min_hours"] * 3600)
         ratio = min(max((seconds - start) / (goal - start), 0), 1)
-        filled = min(round(ratio * 10), 9)   # only a reached rank fills it up
-        return (f"{'▰' * filled}{'▱' * (10 - filled)} **{min(int(ratio * 100), 99)}%**\n"
-                f"-# {_hours_text(seconds)} / {_hours_text(goal)} · {_format_duration_value(max(1, goal - seconds))} to go")
+        filled = min(round(ratio * 20), 19)   # only a reached rank fills it up
+        left = max(1, goal - seconds)
+        return (f"{'▰' * filled}{'▱' * (20 - filled)} **{min(int(ratio * 100), 99)}%**\n"
+                f"-# {_hours_text(seconds)} / {_hours_text(goal)} anime · {_format_duration_value(left)} to go"
+                + (f" · {_about_days(left / pace)} at this month's pace" if pace else ""))
+
+    async def _list_pages(self, user_id: str) -> List[Tuple[str, str]]:
+        """The member's linked AniList and MyAnimeList pages: (site, URL)."""
+        anilist, mal = self.bot.get_cog("AniListCog"), self.bot.get_cog("MalCog")
+        pages = []
+        link = await anilist.get_link(user_id) if anilist else None
+        if link:   # by number, so it still works after they rename their account
+            pages.append(("AniList", f"https://anilist.co/user/{link['anilist_user_id']}"))
+        link = await mal.get_link(user_id) if mal else None
+        if link and link["mal_name"]:
+            pages.append(("MyAnimeList", f"https://myanimelist.net/profile/{quote(link['mal_name'], safe='')}"))
+        return pages
 
     async def _primary_server_name(self, user_id: str) -> Optional[str]:
         """The server where the member logs most (or the one they've set)."""
@@ -800,9 +832,7 @@ class ImmersionCog(ParentImmersionCog):
     @app_commands.command(name="profile", description="View an immersion profile for yourself or another member")
     @app_commands.describe(user="Member to inspect (defaults to yourself)")
     async def profile(self, interaction: discord.Interaction, user: Optional[discord.Member] = None):
-        """Rank, progress to the next one, anime time, streak and 金."""
-        from cogs.immersion import _ensure_utc, _format_timespan
-        
+        """Rank, progress to the next one, immersion time, streak, 金 and links to their anime lists."""
         guild = interaction.guild
         if not guild:
             if interaction.response.is_done():
@@ -829,14 +859,16 @@ class ImmersionCog(ParentImmersionCog):
         await interaction.response.defer()
 
         user_id = str(target_member.id)
-        summary, is_blacklisted, server_name, rank_seconds = await asyncio.gather(
+        summary, is_blacklisted, server_name, rank_seconds, list_pages = await asyncio.gather(
             self.activity_repo.get_user_activity_summary(user_id),
             self.db.is_user_blacklisted(user_id),
             self._primary_server_name(user_id),
             self._anime_rank_seconds(user_id),   # without logs added over 2 weeks late
+            self._list_pages(user_id),
         )
         anime = next((row for row in summary.get("media_breakdown", []) if row["media_type"] == MediaType.ANIME.value), {})
-        logs, anime_seconds = anime.get("count") or 0, anime.get("duration") or 0
+        anime_seconds, reading_seconds = anime.get("duration") or 0, summary.get("reading_duration") or 0
+        logs, total_seconds = summary.get("total_logs") or 0, summary.get("total_duration") or 0
 
         economy = self.bot.get_cog("EconomyCog")
         if economy is not None and not economy.runs_in(guild):
@@ -850,50 +882,59 @@ class ImmersionCog(ParentImmersionCog):
         embed = discord.Embed(
             title=target_member.display_name,
             description=about + ("\n🚫 Blacklisted" if is_blacklisted else ""),
-            color=discord.Color.dark_red() if is_blacklisted else 0xE8B93C,
+            color=discord.Color.dark_red() if is_blacklisted else 0xE8B83E,
             timestamp=datetime.now(timezone.utc)
         )
         embed.set_thumbnail(url=target_member.display_avatar.url if target_member.display_avatar else None)
-        embed.add_field(name="⚔️ Road to the next rank", inline=False,
-                        value=self._road_to_next_rank(rank_seconds, current_rank, progress.get("next")))
+        embed.set_footer(text=guild.me.display_name)
 
-        average = anime_seconds // logs if logs else 0
-        if average >= 60:
-            average -= average % 60   # whole minutes
-        stats = [("📺 Total", _hours_text(anime_seconds)),
-                 ("⏱️ Average", f"{_format_duration_value(average)} / log" if average > 0 else "No logs yet"),
-                 ("📝 Logs", f"{logs:,}")]
+        # Each field: name, value and the small line under it ("" = none)
+        anime_share = reading_share = ""
+        each = "No logs yet"
+        if total_seconds > 0:
+            anime_share, reading_share = _share_text(anime_seconds, total_seconds), _share_text(reading_seconds, total_seconds)
+        if logs:
+            each = "1 log" if logs == 1 else f"{logs:,} logs · {max(1, round(total_seconds / logs / 60)):,} min each"
+        stats = [("📺 Anime", _hours_text(anime_seconds), anime_share),
+                 ("📖 Reading", _hours_text(reading_seconds), reading_share),
+                 ("⏱️ Total", _hours_text(total_seconds), each)]
+        pace = 0
         if economy is not None:
             bought = COLORS.get(await economy.get_setting(f"profile_color:{user_id}") or "")
             if bought and not is_blacklisted:
                 embed.color = bought.color
             facts, streak = await economy.read(user_id, str(guild.id))
-            days = f"{streak.days} day" if streak.days == 1 else f"{streak.days} days"
-            if streak.best:
-                days += " (best!)" if streak.days == streak.best else f" (best: {streak.best})"
+            pace = economy.pace_this_month(facts)
             today = await economy.local_today(user_id, str(guild.id))
             shield = max((day for day in facts.protected if day >= today), default=None)
+            about_streak = []
+            if streak.best:
+                about_streak.append("best yet" if streak.days == streak.best else f"best {streak.best}")
             if shield and streak.days:
-                days += f"\n🧊 Protected until {shield.day} {shield:%b}"
-            yen = show_yen(await economy.balance(user_id, facts)) + (f" (+{streak.boost}%)" if streak.boost else "")
-            stats.insert(1, ("📅 This month", _hours_text(facts.month_seconds)))
-            stats[3:3] = [("🔥 Streak", days), ("💰 金", yen)]
-        for name, value in stats:
-            embed.add_field(name=name, value=value, inline=True)
+                about_streak.append(f"🧊 until {shield.day} {shield:%b}")
+            stats += [
+                ("📅 Anime this month", _hours_text(facts.month_seconds),
+                 f"about {_format_duration_value(int(pace // 60) * 60)} a day" if pace >= 60 else ""),
+                ("🔥 Streak", f"{streak.days} day" if streak.days == 1 else f"{streak.days} days", " · ".join(about_streak)),
+                ("💰 金", show_yen(await economy.balance(user_id, facts)), f"+{streak.boost}% streak bonus" if streak.boost else ""),
+            ]
 
-        joined = _ensure_utc(target_member.joined_at)
-        if joined:
-            embed.set_footer(text=f"Member for {_format_timespan(datetime.now(timezone.utc) - joined)}")
+        embed.add_field(name="⚔️ Road to the next rank", inline=False,
+                        value=self._road_to_next_rank(rank_seconds, current_rank, progress.get("next"), pace))
+        for name, value, small in stats:
+            embed.add_field(name=name, value=value + (f"\n-# {small}" if small else ""), inline=True)
 
-        # On your own profile: buttons for streak notifications, the wardrobe and stocks
+        # First row: their linked anime lists. Below it, only on your own profile: streak
+        # notifications, the wardrobe and stocks.
+        view = discord.ui.View(timeout=None)
+        for site, url in list_pages:
+            view.add_item(discord.ui.Button(label=site, url=url, row=0))
         if economy is not None and target_member.id == interaction.user.id:
-            view = discord.ui.View(timeout=None)
-            view.add_item(StreakNotifyButton(target_member.id, await economy.streak_notifications(user_id)))
-            view.add_item(WardrobeButton(target_member.id))
-            view.add_item(StocksButton(target_member.id))
-            await interaction.followup.send(embed=embed, view=view)
-        else:
-            await interaction.followup.send(embed=embed)
+            for button in (StreakNotifyButton(target_member.id, await economy.streak_notifications(user_id)),
+                           WardrobeButton(target_member.id), StocksButton(target_member.id)):
+                button.row = 1
+                view.add_item(button)
+        await interaction.followup.send(embed=embed, **({"view": view} if view.children else {}))
 
     # ==================================================================================
     # The logging commands (/log_anime, /log_vn and the rest) are inherited from the parent

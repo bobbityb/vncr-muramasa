@@ -658,6 +658,13 @@ class EconomyCog(commands.Cog):
         facts = await self.load_facts(user_id)
         return facts, streak_of(facts.days, await self.local_today(user_id, guild_id), facts.protected)
 
+    @staticmethod
+    def pace_this_month(facts: Facts) -> float:
+        """Seconds of anime a day so far this month (the 1st counts as a whole day)."""
+        now = now_utc()
+        month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        return facts.month_seconds / max((now - month_start) / timedelta(days=1), 1)
+
     async def balance(self, user_id: str, facts: Facts) -> int:
         """Their 金 in hundredths of ¥."""
         return earned_whole_yen(facts.points) * 100 + await self.ledger_total(user_id)
