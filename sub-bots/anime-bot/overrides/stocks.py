@@ -5,10 +5,13 @@ LJTA (Learn Japanese Through Anime) - the anime stock market (anime bot only)
 statistics (MyAnimeList has none per episode) and are refreshed once an hour, with one request per
 50 airing anime.
 
-What a share costs: 10¥ at 10,000 views of the latest episode, and twice as much at 4 times the
-views (a square root, so that big swings in views are only moderate swings in price). "Views" are
-the times people logged or updated the anime on AniList in the last 7 days, which covers one
-episode of a weekly anime.
+What a share costs:
+- An anime comes onto the market at 10¥ if its latest episode has 10,000 views, and at twice as
+  much with 4 times the views. So popular anime are expensive and unknown ones cheap.
+- From then on the price follows the views, but stays between about 3 times and a third of that
+  starting price (price_of), however extreme it gets.
+"Views" are the times people logged or updated the anime on AniList in the last 7 days, which
+covers one episode of a weekly anime.
 
 Attention for an anime follows patterns everyone knows. These are taken out of the price, or they
 would be free money:
@@ -19,9 +22,10 @@ would be free money:
   compared to that one, not to the empty weeks in between.
 - Finale: everyone finishes their list then, so views are compared to a normal finale (FINALE).
 
-These numbers come from the daily statistics of 133 anime from 2026. This is meant to be a minor
-income: replaying that year, no simple rule made a profit, and knowing the future would have
-earned 9 to 14% a month.
+These numbers come from the daily statistics of 133 anime from 2026. Replaying that year, of 92
+anime bought at the start and kept to the end, the best reached 3 times their price, the worst
+fell to about a third, 13 at least doubled and 11 at least halved. This is meant to be a minor
+income: the best simple trading rule earned 5% a month.
 
 When: buying opens a day after episode 1 (there are no real numbers before that) and closes when
 the last episode airs, or while no next episode is announced. The price freezes 2 days after the
@@ -31,6 +35,7 @@ last episode. Selling is always possible.
 import asyncio
 import io
 import logging
+import math
 import secrets
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -48,7 +53,8 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # SETTINGS
 # ---------------------------------------------------------------------------
-VIEWS_AT_TEN_YEN = 10_000
+VIEWS_AT_TEN_YEN = 10_000 # for the starting price
+MAX_SWING, STEEPNESS = 3.3, 1.3   # how far a price can get from its starting price, and how fast
 SELL_FEE_PERCENT = 3
 MAX_SHARES = 100          # per member and anime
 MIN_FOLLOWERS = 1000      # anime with fewer people on AniList aren't on the market...
@@ -63,8 +69,8 @@ FREEZES_AFTER = 2 * DAY   # after the last episode
 FIRST_WEEK = [(0, .15), (6, .23), (12, .33), (24, .54), (36, .64), (48, .73), (72, .83), (96, .89), (120, .94), (144, .97), (168, 1)]
 FINALE = [(0, 1), (6, 1.02), (12, 1.05), (24, 1.11), (36, 1.14), (48, 1.17)]
 # (days since episode 1, how much the views count); the rest is the followers' part
-FOLLOWERS_WEIGHT = [(5, .5), (7, .6), (10, .95), (14, 1)]
-VIEWS_PER_FOLLOWER = .45  # usual for a new anime
+FOLLOWERS_WEIGHT = [(5, .7), (7, .8), (10, .95), (14, 1)]
+VIEWS_PER_FOLLOWER = .75  # (a bit above the usual, because new anime gain followers quickly)
 
 SORTS = {
     "price": ("Most expensive", lambda s: -s["price"]),
@@ -127,8 +133,8 @@ def episode_views(days: Dict[int, int], hours: Dict[int, int], aired: List[int],
 
 
 def value(days: Dict[int, int], hours: Dict[int, int], followers: int, first_at: Optional[int],
-          ended_at: Optional[int], at: int, aired: List[int]) -> Optional[Tuple[int, int]]:
-    """(views of the latest episode, price of a share in hundredths of ¥) at that moment."""
+          ended_at: Optional[int], at: int, aired: List[int]) -> Optional[Tuple[int, float]]:
+    """(views of the latest episode, the views the price is based on) at that moment."""
     views = episode_views(days, hours, aired, at)
     if views is None:
         return None
@@ -140,7 +146,13 @@ def value(days: Dict[int, int], hours: Dict[int, int], followers: int, first_at:
     if first_at is not None:
         weight = on_curve(FOLLOWERS_WEIGHT, (at - first_at) / DAY)
         worth = views ** weight * (VIEWS_PER_FOLLOWER * followers) ** (1 - weight)
-    return round(views), max(1, round(1000 * (worth / VIEWS_AT_TEN_YEN) ** .5))
+    return round(views), max(worth, 1)
+
+
+def price_of(worth: float, start: float) -> int:
+    """A share in hundredths of ¥. start: what `worth` was when the anime came onto the market."""
+    starting_price = 1000 * (start / VIEWS_AT_TEN_YEN) ** .5
+    return max(1, round(starting_price * MAX_SWING ** math.tanh(STEEPNESS * math.log(worth / start, MAX_SWING))))
 
 
 def daily_numbers(media: Dict[str, Any]) -> Tuple[Dict[int, int], List[int]]:
@@ -181,11 +193,14 @@ def evaluate(media: Dict[str, Any], old: Optional[Dict[str, Any]], hours: Dict[i
     aired = air_times(episode_days, next_at or aired_at, aired_at, previous_at)
     at = min(now, ended_at + FREEZES_AFTER) if ended else now
     worth = value(days, hours, media["popularity"], first_at, ended_at, at, aired)
-    if worth is None and old:   # a very long break: the price waits until the new episode has its own 7 days
-        worth = old["views"], old["price"]
-    if worth is None:
+    if worth is not None:
+        views, start = worth[0], old.get("start") or worth[1]
+        price = price_of(worth[1], start)
+    elif old:   # a very long break: the price waits until the new episode has its own 7 days
+        views, start, price = old["views"], old["start"], old["price"]
+    else:
         return None
-    is_open = (bool(upcoming) and episode >= 1 and now >= (first_at or 0) + OPENS_AFTER and worth[0] >= MIN_VIEWS
+    is_open = (bool(upcoming) and episode >= 1 and now >= (first_at or 0) + OPENS_AFTER and views >= MIN_VIEWS
                and media["status"] == "RELEASING")
     if not old and not is_open:
         return None
@@ -193,7 +208,7 @@ def evaluate(media: Dict[str, Any], old: Optional[Dict[str, Any]], hours: Dict[i
     return {
         "anime_id": media["id"], "title": title.get("romaji") or title.get("english"), "english": title.get("english"),
         "url": media["siteUrl"], "image": (media.get("coverImage") or {}).get("large"), "popularity": media["popularity"],
-        "views": worth[0], "price": worth[1], "open": int(is_open), "episode": episode, "episodes": total,
+        "views": views, "price": price, "start": start, "open": int(is_open), "episode": episode, "episodes": total,
         "first_at": first_at, "aired_at": aired_at, "previous_at": previous_at, "next_at": next_at, "ended_at": ended_at,
         "frozen": int(ended and now >= ended_at + FREEZES_AFTER),
     }
@@ -205,7 +220,7 @@ def past_prices(media: Dict[str, Any], row: Dict[str, Any]) -> List[Tuple[int, i
     aired = air_times(episode_days, row["next_at"], row["aired_at"], row["previous_at"])
     worth = {day: value(days, {}, row["popularity"], row["first_at"], None, day, aired)
              for day in sorted(days) if day >= (row["first_at"] or 0) + OPENS_AFTER}
-    return [(day, views_and_price[1]) for day, views_and_price in worth.items() if views_and_price]
+    return [(day, price_of(then[1], row["start"])) for day, then in worth.items() if then]
 
 
 def price_chart(history: List[Tuple[int, int]]) -> bytes:
@@ -365,8 +380,9 @@ class StocksView(discord.ui.View):
             self.page = min(max(self.page, 0), pages - 1)
             shown = stocks[self.page * PAGE_SIZE:(self.page + 1) * PAGE_SIZE]
             embed.description = (
-                "Prices follow the views the latest episode got on AniList: 4 times the views, twice the price. Buy from a day "
-                f"after episode 1 until the last one airs. The price freezes 2 days later. Selling costs {SELL_FEE_PERCENT}%.\n\n"
+                "Prices follow the views each episode gets on AniList. A hit can triple its starting price, and a flop can fall "
+                "to a third. Buy from a day after episode 1 until the last one airs. The price freezes 2 days later. "
+                f"Selling costs {SELL_FEE_PERCENT}%.\n\n"
                 + "\n".join(f"{link(s)}\n-# {show_yen(s['price'])} {arrow(s['change'])} · {s['popularity']:,} followers" for s in shown))
             self.stock_menu(shown)
             self.select("Sort by", [discord.SelectOption(label=label, value=key, default=key == self.sort)
@@ -495,7 +511,7 @@ class StocksCog(commands.Cog):
             await db.executescript("""
                 CREATE TABLE IF NOT EXISTS stocks (
                     anime_id INTEGER PRIMARY KEY, title TEXT, english TEXT, url TEXT, image TEXT, popularity INTEGER,
-                    views INTEGER, price INTEGER, open INTEGER, episode INTEGER, episodes INTEGER,
+                    views INTEGER, price INTEGER, start REAL, open INTEGER, episode INTEGER, episodes INTEGER,
                     first_at INTEGER, aired_at INTEGER, previous_at INTEGER, next_at INTEGER, ended_at INTEGER, frozen INTEGER
                 );
                 CREATE TABLE IF NOT EXISTS stock_prices (

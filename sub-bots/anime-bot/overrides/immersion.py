@@ -58,7 +58,7 @@ from utils.immersion_models import Activity, ActivityType, MediaType
 from .economy import (
     ALL_RANK_BONUSES, INTERMEDIATE_ROLE_IDS, StreakNotifyButton, cents, show_yen,
 )
-from .shop import WardrobeButton
+from .shop import COLORS, WardrobeButton
 from .stocks import StocksButton
 
 # Any past date can be logged; anime from over 2 weeks ago doesn't count for ranks (economy.py)
@@ -864,6 +864,9 @@ class ImmersionCog(ParentImmersionCog):
                  ("⏱️ Average", f"{_format_duration_value(average)} / log" if average > 0 else "No logs yet"),
                  ("📝 Logs", f"{logs:,}")]
         if economy is not None:
+            bought = COLORS.get(await economy.get_setting(f"profile_color:{user_id}") or "")
+            if bought and not is_blacklisted:
+                embed.color = bought.color
             facts, streak = await economy.read(user_id, str(guild.id))
             days = f"{streak.days} day" if streak.days == 1 else f"{streak.days} days"
             if streak.best:
