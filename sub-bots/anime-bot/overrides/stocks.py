@@ -5,14 +5,23 @@ LJTA (Learn Japanese Through Anime) - the anime stock market (anime bot only)
 statistics (MyAnimeList has none per episode) and are refreshed once an hour, with one request per
 50 airing anime.
 
-What a share costs:
-- 1¥ for every 1,000 views of the latest episode. "Views" are the times people logged or updated
-  the anime on AniList in the last 7 days, which always covers one episode of a weekly anime.
-- In an anime's first two weeks its number of followers counts too (see FOLLOWERS_WEIGHT).
-- The first week and the finale are corrected for what's normal at that point (FIRST_WEEK,
-  FINALE). Without that, buying after episode 1 or right before the last one was free money.
-These numbers were worked out from the daily statistics of 146 anime from 2026. With them and the
-selling fee, buying blindly about breaks even, and picking well can double your 金.
+What a share costs: 10¥ at 10,000 views of the latest episode, and twice as much at 4 times the
+views (a square root, so that big swings in views are only moderate swings in price). "Views" are
+the times people logged or updated the anime on AniList in the last 7 days, which covers one
+episode of a weekly anime.
+
+Attention for an anime follows patterns everyone knows. These are taken out of the price, or they
+would be free money:
+- First week: the 7 days aren't full yet, so views are compared to what's normal at that hour (FIRST_WEEK).
+- First two weeks: the number of followers counts too (FOLLOWERS_WEIGHT). Some popular anime start
+  with few views because they reach streaming sites later.
+- Breaks: the price stays where the latest episode's own 7 days left it, and the next episode is
+  compared to that one, not to the empty weeks in between.
+- Finale: everyone finishes their list then, so views are compared to a normal finale (FINALE).
+
+These numbers come from the daily statistics of 133 anime from 2026. This is meant to be a minor
+income: replaying that year, no simple rule made a profit, and knowing the future would have
+earned 9 to 14% a month.
 
 When: buying opens a day after episode 1 (there are no real numbers before that) and closes when
 the last episode airs, or while no next episode is announced. The price freezes 2 days after the
@@ -39,8 +48,8 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # SETTINGS
 # ---------------------------------------------------------------------------
-VIEWS_PER_YEN = 1000
-SELL_FEE_PERCENT = 5
+VIEWS_AT_TEN_YEN = 10_000
+SELL_FEE_PERCENT = 3
 MAX_SHARES = 100          # per member and anime
 MIN_FOLLOWERS = 1000      # anime with fewer people on AniList aren't on the market...
 MIN_VIEWS = 100           # ...and can't be bought while the latest episode has fewer views
@@ -67,7 +76,8 @@ SORTS = {
 
 _FIELDS = """id title { romaji english } popularity trending episodes status siteUrl coverImage { large }
 nextAiringEpisode { episode airingAt } airingSchedule(perPage: 1) { nodes { episode airingAt } }
-trends(sort: DATE_DESC, perPage: 25) { nodes { date trending } }"""
+trends(sort: DATE_DESC, perPage: 25) { nodes { date trending episode } }
+older: trends(sort: DATE_DESC, perPage: 25, page: 2) { nodes { date trending episode } }"""
 AIRING_QUERY = f"""query ($page: Int) {{ Page(page: $page, perPage: 50) {{ pageInfo {{ hasNextPage }}
 media(type: ANIME, status: RELEASING, isAdult: false, format_in: [TV, TV_SHORT, ONA], popularity_greater: {MIN_FOLLOWERS - 1},
 sort: POPULARITY_DESC) {{ {_FIELDS} }} }} }}"""
@@ -86,23 +96,40 @@ def on_curve(curve: List[Tuple[float, float]], x: float) -> float:
     return curve[-1][1]
 
 
-def week_views(days: Dict[int, int], hours: Dict[int, int], at: int) -> Optional[float]:
-    """Views in the 7 days before `at`. days: AniList's daily numbers, each for the 24 hours from
-    its timestamp. The day that isn't over yet is filled in with our hourly ones."""
-    if not days:
-        return None
-    start, known_until = at - 7 * DAY, max(days) + DAY
-    total = sum(views * max(0, min(day + DAY, at) - max(day, start)) / DAY for day, views in days.items())
-    if at > known_until:
+def views_between(days: Dict[int, int], hours: Dict[int, int], start: float, end: float) -> float:
+    """days: AniList's daily numbers, each for the 24 hours from its timestamp. The day that isn't
+    over yet is filled in with our hourly ones."""
+    known_until = max(days) + DAY
+    total = sum(views * max(0, min(day + DAY, end) - max(day, start)) / DAY for day, views in days.items())
+    if end > known_until:
         recent = [views for hour, views in hours.items() if hour >= known_until] or [days[max(days)] / 24]
-        total += sum(recent) / len(recent) * (at - max(known_until, start)) / HOUR
+        total += sum(recent) / len(recent) * (end - max(known_until, start)) / HOUR
     return total
 
 
+def episode_views(days: Dict[int, int], hours: Dict[int, int], aired: List[int], at: int) -> Optional[float]:
+    """Views of the latest episode at that moment. Until its 7 days are full, the rest of the 7
+    days comes from the episode before it. aired: when the episodes came out.
+    None if AniList's numbers don't go back far enough."""
+    aired = [time for time in aired if time <= at]
+    if aired:
+        at = min(at, aired[-1] + 7 * DAY)   # (earlier than now on a break)
+    if not days or min(days) > at - 7 * DAY:
+        return None
+    latest = aired[-1] if aired else at
+    previous = next((time for time in reversed(aired) if time < latest - 2 * DAY), None)   # (AniList sometimes marks two days)
+    if previous is None or latest - previous <= 8 * DAY or at >= latest + 7 * DAY:   # normally simply the last 7 days
+        return views_between(days, hours, at - 7 * DAY, at)
+    # After a break:
+    if previous + at - latest < min(days):
+        return None
+    return views_between(days, hours, latest, at) + views_between(days, hours, previous + at - latest, previous + 7 * DAY)
+
+
 def value(days: Dict[int, int], hours: Dict[int, int], followers: int, first_at: Optional[int],
-          ended_at: Optional[int], at: int) -> Optional[Tuple[int, int]]:
+          ended_at: Optional[int], at: int, aired: List[int]) -> Optional[Tuple[int, int]]:
     """(views of the latest episode, price of a share in hundredths of ¥) at that moment."""
-    views = week_views(days, hours, at)
+    views = episode_views(days, hours, aired, at)
     if views is None:
         return None
     if first_at is not None:
@@ -113,7 +140,20 @@ def value(days: Dict[int, int], hours: Dict[int, int], followers: int, first_at:
     if first_at is not None:
         weight = on_curve(FOLLOWERS_WEIGHT, (at - first_at) / DAY)
         worth = views ** weight * (VIEWS_PER_FOLLOWER * followers) ** (1 - weight)
-    return round(views), max(1, round(worth * 100 / VIEWS_PER_YEN))
+    return round(views), max(1, round(1000 * (worth / VIEWS_AT_TEN_YEN) ** .5))
+
+
+def daily_numbers(media: Dict[str, Any]) -> Tuple[Dict[int, int], List[int]]:
+    """({day: views}, [days on which an episode came out])"""
+    nodes = media["trends"]["nodes"] + (media.get("older") or {"nodes": []})["nodes"]
+    return {node["date"]: node["trending"] or 0 for node in nodes}, sorted({node["date"] for node in nodes if node.get("episode")})
+
+
+def air_times(days: List[int], usual: Optional[int], latest: Optional[int], previous: Optional[int]) -> List[int]:
+    """When the episodes of those days came out: AniList only marks the day, so assume they came at
+    the same time of day as `usual`. latest, previous: the newest episodes' times, if we know them."""
+    times = [day + ((usual - day) % DAY if usual else DAY // 2) for day in days]
+    return sorted([time for time in times if latest is None or time < latest - DAY / 2] + [time for time in (previous, latest) if time])
 
 
 def evaluate(media: Dict[str, Any], old: Optional[Dict[str, Any]], hours: Dict[int, int], now: int) -> Optional[Dict[str, Any]]:
@@ -121,13 +161,13 @@ def evaluate(media: Dict[str, Any], old: Optional[Dict[str, Any]], hours: Dict[i
     None if there's nothing to save (never been on the market, or no numbers)."""
     old = old or {}
     upcoming, total = media.get("nextAiringEpisode"), media.get("episodes")
-    episode, aired_at, next_at = old.get("episode"), old.get("aired_at"), old.get("next_at")
+    episode, aired_at, next_at, previous_at = (old.get(key) for key in ("episode", "aired_at", "next_at", "previous_at"))
     if upcoming:
         if episode is not None and upcoming["episode"] - 1 > episode:
-            aired_at = next_at or now
+            aired_at, previous_at = next_at or now, aired_at
         episode, next_at = upcoming["episode"] - 1, upcoming["airingAt"]
     elif next_at and next_at <= now:   # the episode we were waiting for is out, and there's no next one
-        episode, aired_at, next_at = episode + 1, next_at, None
+        episode, aired_at, previous_at, next_at = episode + 1, next_at, aired_at, None
     else:
         next_at = None
 
@@ -137,10 +177,12 @@ def evaluate(media: Dict[str, Any], old: Optional[Dict[str, Any]], hours: Dict[i
     if not old:
         first = next(iter(media["airingSchedule"]["nodes"]), None)   # (long-running anime have no early episodes here)
         first_at = first["airingAt"] if first and first["episode"] <= 3 else None
-
+    days, episode_days = daily_numbers(media)
+    aired = air_times(episode_days, next_at or aired_at, aired_at, previous_at)
     at = min(now, ended_at + FREEZES_AFTER) if ended else now
-    days = {node["date"]: node["trending"] or 0 for node in media["trends"]["nodes"]}
-    worth = value(days, hours, media["popularity"], first_at, ended_at, at)
+    worth = value(days, hours, media["popularity"], first_at, ended_at, at, aired)
+    if worth is None and old:   # a very long break: the price waits until the new episode has its own 7 days
+        worth = old["views"], old["price"]
     if worth is None:
         return None
     is_open = (bool(upcoming) and episode >= 1 and now >= (first_at or 0) + OPENS_AFTER and worth[0] >= MIN_VIEWS
@@ -152,18 +194,18 @@ def evaluate(media: Dict[str, Any], old: Optional[Dict[str, Any]], hours: Dict[i
         "anime_id": media["id"], "title": title.get("romaji") or title.get("english"), "english": title.get("english"),
         "url": media["siteUrl"], "image": (media.get("coverImage") or {}).get("large"), "popularity": media["popularity"],
         "views": worth[0], "price": worth[1], "open": int(is_open), "episode": episode, "episodes": total,
-        "first_at": first_at, "aired_at": aired_at, "next_at": next_at, "ended_at": ended_at,
+        "first_at": first_at, "aired_at": aired_at, "previous_at": previous_at, "next_at": next_at, "ended_at": ended_at,
         "frozen": int(ended and now >= ended_at + FREEZES_AFTER),
     }
 
 
 def past_prices(media: Dict[str, Any], row: Dict[str, Any]) -> List[Tuple[int, int]]:
     """[(time, price)] for the days before an anime came onto the market, for its chart."""
-    days = {node["date"]: node["trending"] or 0 for node in media["trends"]["nodes"]}
-    if not days:
-        return []
-    earliest = max(min(days) + 7 * DAY, (row["first_at"] or 0) + OPENS_AFTER)
-    return [(day, value(days, {}, row["popularity"], row["first_at"], None, day)[1]) for day in sorted(days) if day >= earliest]
+    days, episode_days = daily_numbers(media)
+    aired = air_times(episode_days, row["next_at"], row["aired_at"], row["previous_at"])
+    worth = {day: value(days, {}, row["popularity"], row["first_at"], None, day, aired)
+             for day in sorted(days) if day >= (row["first_at"] or 0) + OPENS_AFTER}
+    return [(day, views_and_price[1]) for day, views_and_price in worth.items() if views_and_price]
 
 
 def price_chart(history: List[Tuple[int, int]]) -> bytes:
@@ -323,8 +365,8 @@ class StocksView(discord.ui.View):
             self.page = min(max(self.page, 0), pages - 1)
             shown = stocks[self.page * PAGE_SIZE:(self.page + 1) * PAGE_SIZE]
             embed.description = (
-                f"A share costs about 1¥ for every {VIEWS_PER_YEN:,} views the latest episode got on AniList. Buy from a day after "
-                f"episode 1 until the last one airs. The price freezes 2 days later. Selling costs {SELL_FEE_PERCENT}%.\n\n"
+                "Prices follow the views the latest episode got on AniList: 4 times the views, twice the price. Buy from a day "
+                f"after episode 1 until the last one airs. The price freezes 2 days later. Selling costs {SELL_FEE_PERCENT}%.\n\n"
                 + "\n".join(f"{link(s)}\n-# {show_yen(s['price'])} {arrow(s['change'])} · {s['popularity']:,} followers" for s in shown))
             self.stock_menu(shown)
             self.select("Sort by", [discord.SelectOption(label=label, value=key, default=key == self.sort)
@@ -454,7 +496,7 @@ class StocksCog(commands.Cog):
                 CREATE TABLE IF NOT EXISTS stocks (
                     anime_id INTEGER PRIMARY KEY, title TEXT, english TEXT, url TEXT, image TEXT, popularity INTEGER,
                     views INTEGER, price INTEGER, open INTEGER, episode INTEGER, episodes INTEGER,
-                    first_at INTEGER, aired_at INTEGER, next_at INTEGER, ended_at INTEGER, frozen INTEGER
+                    first_at INTEGER, aired_at INTEGER, previous_at INTEGER, next_at INTEGER, ended_at INTEGER, frozen INTEGER
                 );
                 CREATE TABLE IF NOT EXISTS stock_prices (
                     anime_id INTEGER, at INTEGER, price INTEGER, PRIMARY KEY (anime_id, at)
