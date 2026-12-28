@@ -12,6 +12,7 @@ The other prices are in shop.py. The bot needs Create Expressions (/emoji) and M
 import asyncio
 import io
 import logging
+import random
 import re
 import secrets
 from datetime import datetime, timedelta
@@ -35,13 +36,24 @@ CURE_YEN = 5
 FEW_LETTERS = 4                         # this many letters that aren't Japanese are always fine ("ok", "lol")
 
 EMOJI_MESSAGE = "{user} paid {yen} for a new server emoji: {emoji} `:{name}:`"
-JAPANESE_ONLY_MESSAGE = "{user} paid {yen}: {target} can only write in Japanese until {time}. 頑張って！"
-JAPANESE_ONLY_SELF_MESSAGE = "{user} paid {yen} to write only in Japanese until {time}. 頑張って！"
-CURE_MESSAGE = "{user} paid {yen} to cure {target}, who can write in any language again!"
-CURE_SELF_MESSAGE = "{user} paid {yen} for a cure and can write in any language again!"
-REMINDER_MESSAGE = "{target} 日本語でお願いします！ You can only write in Japanese until {time}."
-REMINDER_EVERY = timedelta(minutes=5)   # per member, so it doesn't flood the channel
-REMINDER_SECONDS = 10                   # then the reminder is deleted
+CURSE_MESSAGE = "{user} cursed {target}, who can only write in Japanese until {time}. 頑張って！"
+CURSE_SELF_MESSAGE = "{user} cursed themselves and can only write in Japanese until {time}. 頑張って！"
+CURE_MESSAGE = "{user} cured {target}, who can write in any language again!"
+CURE_SELF_MESSAGE = "{user} found a cure and can write in any language again!"
+# When a message is deleted, like a kindergarten teacher. One is picked at random, never the same twice in a row.
+SCOLDINGS = [
+    "こらっ！{target}ちゃん、英語はダメでしょ！日本語で書きなさい！",
+    "{target}ちゃん、ダメダメ！先生とお約束したよね？ちゃんと日本語で言いなさい。",
+    "あらあら、{target}ちゃん、また英語？メッ！日本語でお話ししなさい。",
+    "ブッブー！その英語は没収です。{target}ちゃん、もう一回、日本語で言ってみなさい。",
+    "{target}ちゃん、お口チャック！日本語が言えるまで、しゃべっちゃダメですよ〜。",
+    "{target}ちゃん、いい子だから日本語で書きなさい。できない子は、おやつ抜きですよ！",
+    "はい、やり直し！{target}ちゃん、ひらがなだけでもいいから、日本語で書きなさいね〜。",
+    "もう、{target}ちゃんったら！英語はダメって、先生、何回言ったらわかるのかな？",
+]
+SCOLDING_NOTE = "-# Only Japanese until {time}"
+SCOLD_EVERY = timedelta(minutes=5)      # per member, so it doesn't flood the channel
+SCOLD_SECONDS = 10                      # then the scolding is deleted
 
 EMOJI_BYTES = 256 * 1024                # Discord's limit
 UPLOAD_BYTES = 10 * 1024 * 1024
@@ -104,7 +116,8 @@ class PerksCog(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.cursed: Optional[Dict[int, datetime]] = None   # member ID -> until when (read from the database once)
-        self.reminded: Dict[int, datetime] = {}
+        self.scolded: Dict[int, datetime] = {}
+        self.last_scolding = ""
         self.emoji_lock = asyncio.Lock()
 
     @property
@@ -183,7 +196,7 @@ class PerksCog(commands.Cog):
                 await db.execute("INSERT INTO yen_japanese_only (user_id, until) VALUES (?, ?)", (str(user_id), until.isoformat()))
             await db.commit()
         self.cursed = None   # read again the next time
-        self.reminded.pop(user_id, None)
+        self.scolded.pop(user_id, None)
 
     @app_commands.command(name="japanese_only",
                           description=f"For {JAPANESE_ONLY_HOURS} hours, someone can only write in Japanese. Costs {JAPANESE_ONLY_YEN}¥")
@@ -215,9 +228,8 @@ class PerksCog(commands.Cog):
             await interaction.followup.send(str(e), ephemeral=True)
             return
         own = user.id == interaction.user.id
-        await ShopCog.announce(interaction, (JAPANESE_ONLY_SELF_MESSAGE if own else JAPANESE_ONLY_MESSAGE).format(
-            user=interaction.user.mention, yen=show_yen(cents(JAPANESE_ONLY_YEN)), target=user.mention,
-            time=discord.utils.format_dt(until, "f")), user)
+        await ShopCog.announce(interaction, (CURSE_SELF_MESSAGE if own else CURSE_MESSAGE).format(
+            user=interaction.user.mention, target=user.mention, time=discord.utils.format_dt(until, "f")), user)
 
     @app_commands.command(name="cure", description=f"Let someone cursed with /japanese_only write in any language again, for {CURE_YEN}¥")
     @app_commands.guild_only()
@@ -238,7 +250,7 @@ class PerksCog(commands.Cog):
             await interaction.followup.send(str(e), ephemeral=True)
             return
         await ShopCog.announce(interaction, (CURE_SELF_MESSAGE if own else CURE_MESSAGE).format(
-            user=interaction.user.mention, yen=show_yen(cents(CURE_YEN)), target=target.mention), target)
+            user=interaction.user.mention, target=target.mention), target)
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):
@@ -250,11 +262,13 @@ class PerksCog(commands.Cog):
             return
         try:
             await message.delete()
-            last = self.reminded.get(message.author.id)
-            if last is None or now_utc() - last >= REMINDER_EVERY:
-                self.reminded[message.author.id] = now_utc()
-                await message.channel.send(REMINDER_MESSAGE.format(target=message.author.mention, time=discord.utils.format_dt(until, "f")),
-                                           delete_after=REMINDER_SECONDS, allowed_mentions=pings(message.author))
+            last = self.scolded.get(message.author.id)
+            if last is None or now_utc() - last >= SCOLD_EVERY:
+                self.scolded[message.author.id] = now_utc()
+                self.last_scolding = random.choice([line for line in SCOLDINGS if line != self.last_scolding])
+                await message.channel.send(
+                    self.last_scolding.format(target=message.author.mention) + "\n" + SCOLDING_NOTE.format(time=discord.utils.format_dt(until, "f")),
+                    delete_after=SCOLD_SECONDS, allowed_mentions=pings(message.author))
         except discord.NotFound:
             pass   # already deleted
         except discord.HTTPException as e:
