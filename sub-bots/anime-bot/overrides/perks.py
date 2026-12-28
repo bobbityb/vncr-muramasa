@@ -3,8 +3,9 @@ LJTA (Learn Japanese Through Anime) - more things to pay for with 金 (anime bot
 
 - /emoji: add an emoji of your choice to the server. The picture is resized if needed.
 - /japanese_only: for 24 hours, the bot deletes someone's messages unless they're in Japanese.
+- /cure: ends that early. It's not mentioned in the shop.
 
-Prices are in shop.py. The bot needs Create Expressions (/emoji) and Manage Messages
+The other prices are in shop.py. The bot needs Create Expressions (/emoji) and Manage Messages
 (/japanese_only).
 """
 
@@ -30,9 +31,14 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # SETTINGS
 # ---------------------------------------------------------------------------
+CURE_YEN = 5
+FEW_LETTERS = 4                         # this many letters that aren't Japanese are always fine ("ok", "lol")
+
 EMOJI_MESSAGE = "{user} paid {yen} for a new server emoji: {emoji} `:{name}:`"
 JAPANESE_ONLY_MESSAGE = "{user} paid {yen}: {target} can only write in Japanese until {time}. 頑張って！"
 JAPANESE_ONLY_SELF_MESSAGE = "{user} paid {yen} to write only in Japanese until {time}. 頑張って！"
+CURE_MESSAGE = "{user} paid {yen} to cure {target}, who can write in any language again!"
+CURE_SELF_MESSAGE = "{user} paid {yen} for a cure and can write in any language again!"
 REMINDER_MESSAGE = "{target} 日本語でお願いします！ You can only write in Japanese until {time}."
 REMINDER_EVERY = timedelta(minutes=5)   # per member, so it doesn't flood the channel
 REMINDER_SECONDS = 10                   # then the reminder is deleted
@@ -46,11 +52,12 @@ NOT_TEXT = re.compile(r"https?://\S+|<a?:\w+:\d+>|<[@#][!&]?\d+>|<t:\d+(?::\w)?>
 
 
 def is_japanese(text: str) -> bool:
-    """At least half of the letters are Japanese. Links, mentions and emojis don't count, and
-    neither do messages without any letters (pictures, "123", "!?")."""
+    """At least half of the letters are Japanese, or only a few aren't. Links, mentions and emojis
+    don't count, so pictures, "123" or "!?" are fine."""
     text = NOT_TEXT.sub("", text)
     japanese = len(JAPANESE.findall(text))
-    return japanese * 2 >= sum(letter.isalpha() or bool(JAPANESE.match(letter)) for letter in text)
+    others = sum(letter.isalpha() and not JAPANESE.match(letter) for letter in text)
+    return others <= max(FEW_LETTERS, japanese)
 
 
 def make_emoji(data: bytes) -> Tuple[bytes, bool]:
@@ -92,7 +99,7 @@ def make_emoji(data: bytes) -> Tuple[bytes, bool]:
 
 
 class PerksCog(commands.Cog):
-    """/emoji and /japanese_only"""
+    """/emoji, /japanese_only and /cure"""
 
     def __init__(self, bot):
         self.bot = bot
@@ -168,12 +175,15 @@ class PerksCog(commands.Cog):
         until = (await self.curses()).get(user_id)
         return until if until and until > now_utc() else None
 
-    async def curse(self, user_id: int, until: datetime):
+    async def curse(self, user_id: int, until: Optional[datetime]):
+        """until None cures them."""
         async with aiosqlite.connect(self.economy.db_path) as db:
-            await db.execute("DELETE FROM yen_japanese_only WHERE until <= ?", (now_utc().isoformat(),))
-            await db.execute("INSERT OR REPLACE INTO yen_japanese_only (user_id, until) VALUES (?, ?)", (str(user_id), until.isoformat()))
+            await db.execute("DELETE FROM yen_japanese_only WHERE until <= ? OR user_id = ?", (now_utc().isoformat(), str(user_id)))
+            if until is not None:
+                await db.execute("INSERT INTO yen_japanese_only (user_id, until) VALUES (?, ?)", (str(user_id), until.isoformat()))
             await db.commit()
-        (await self.curses())[user_id] = until
+        self.cursed = None   # read again the next time
+        self.reminded.pop(user_id, None)
 
     @app_commands.command(name="japanese_only",
                           description=f"For {JAPANESE_ONLY_HOURS} hours, someone can only write in Japanese. Costs {JAPANESE_ONLY_YEN}¥")
@@ -208,6 +218,27 @@ class PerksCog(commands.Cog):
         await ShopCog.announce(interaction, (JAPANESE_ONLY_SELF_MESSAGE if own else JAPANESE_ONLY_MESSAGE).format(
             user=interaction.user.mention, yen=show_yen(cents(JAPANESE_ONLY_YEN)), target=user.mention,
             time=discord.utils.format_dt(until, "f")), user)
+
+    @app_commands.command(name="cure", description=f"Let someone cursed with /japanese_only write in any language again, for {CURE_YEN}¥")
+    @app_commands.guild_only()
+    @app_commands.describe(user="Who to cure (leave empty to cure yourself)")
+    async def cure(self, interaction: discord.Interaction, user: Optional[discord.Member] = None):
+        if not await self.ready(interaction):
+            return
+        target = user or interaction.user
+        own = target.id == interaction.user.id
+        await interaction.response.defer(ephemeral=True)
+        try:
+            async with self.economy.lock:
+                if not await self.cursed_until(target.id):
+                    raise CannotPay("You're not cursed." if own else f"{target.mention} isn't cursed.")
+                await self.economy._spend(str(interaction.user.id), f"cure:{secrets.token_hex(8)}", CURE_YEN)
+                await self.curse(target.id, None)
+        except CannotPay as e:
+            await interaction.followup.send(str(e), ephemeral=True)
+            return
+        await ShopCog.announce(interaction, (CURE_SELF_MESSAGE if own else CURE_MESSAGE).format(
+            user=interaction.user.mention, yen=show_yen(cents(CURE_YEN)), target=target.mention), target)
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):

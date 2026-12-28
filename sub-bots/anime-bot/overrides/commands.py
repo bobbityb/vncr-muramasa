@@ -25,6 +25,7 @@ from .consequences import PENALTY_ROLE_ID, REWARD_ROLE_ID, TOP_ROLE_IDS, PENALTY
 from .immersion import LOG_BAN_ROLE_ID  # noqa: E402
 from .economy import INTERMEDIATE_ROLE_IDS, MONTHLY_ROLES, OLD_LOG_DAYS, STREAK_BOOSTS, STREAK_ROLE_IDS, EconomyCog, cents, show_yen  # noqa: E402
 from .duels import CHALLENGES_PER_DAY  # noqa: E402
+from .perks import CURE_YEN  # noqa: E402
 from .shop import BAIL_YEN, CAGE_CHANNEL_ID, EMOJI_YEN, JAPANESE_ONLY_HOURS, JAPANESE_ONLY_YEN, MUTES_PER_DAY, MUTE_SECONDS_PER_YEN, RENAME_YEN  # noqa: E402
 from .list_sync import LOG_CHANNEL_ID as MAL_LOG_CHANNEL_ID, DAILY_CAP_HOURS, EXTENDED_CAP_HOURS, EXTENDED_CAP_ROLE_ID  # noqa: E402
 
@@ -375,7 +376,8 @@ class CommandsCog(commands.Cog):
                             f"• `/bail`: Free someone (or yourself) from <#{CAGE_CHANNEL_ID}> for {BAIL_YEN}¥\n"
                             f"• `/mute`: Time someone out, 1¥ for every {MUTE_SECONDS_PER_YEN} seconds, up to {MUTES_PER_DAY} times a day\n"
                             f"• `/rename`: Give someone a new nickname, or their old one back, for {RENAME_YEN}¥\n"
-                            f"• `/japanese_only`: For {JAPANESE_ONLY_HOURS} hours, someone can only write in Japanese, {JAPANESE_ONLY_YEN}¥"
+                            f"• `/japanese_only`: For {JAPANESE_ONLY_HOURS} hours, someone can only write in Japanese, {JAPANESE_ONLY_YEN}¥\n"
+                            f"• `/cure`: End that early for someone (or yourself), {CURE_YEN}¥"
                         ),
                         inline=False
                     )
