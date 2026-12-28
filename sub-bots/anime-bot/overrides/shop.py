@@ -12,7 +12,7 @@ a member owns. If something can't be carried out (say, a missing permission), it
 The bot makes the color roles itself the first time someone buys that color.
 
 The bot needs Manage Roles (colors, channel access), access to both channels it sells, and
-Timeout Members (/mute) and Manage Nicknames (/rename). Its own role has to be above the rank roles so that bought colors show.
+Timeout Members (/mute), and Manage Nicknames and View Audit Log (/rename). Its own role has to be above the rank roles so that bought colors show.
 """
 
 import asyncio
@@ -22,16 +22,16 @@ import math
 import re
 import secrets
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import aiosqlite
 import discord
 from discord import app_commands
-from discord.ext import commands, tasks
+from discord.ext import commands
 
-from .economy import CannotPay, cents, now_utc, show_yen
+from .economy import CannotPay, cents, show_yen
 
 logger = logging.getLogger(__name__)
 
@@ -77,13 +77,17 @@ BAIL_YEN = 5
 MUTE_SECONDS_PER_YEN = 5
 MUTES_PER_DAY = 2
 MUTE_MAX = timedelta(days=28)              # Discord's limit for timeouts
-RENAME_YEN, RENAME_HOURS = 5, 24
+RENAME_YEN = 5
 
 PAY_MESSAGE = "{sender} paid {receiver} {yen}!"
 BAIL_MESSAGE = "{user} posted bail for {target} ({yen}). Welcome back to society!"
 BAIL_SELF_MESSAGE = "{user} paid their own bail ({yen}) and walks free!"
 MUTE_MESSAGE = "{user} paid {yen} to silence {target} for {time}!"
-RENAME_MESSAGE = "{user} paid {yen}, and {old} is now called {target} for {hours} hours!"   # (a mention shows the new name)
+# (A mention shows the new name.)
+RENAME_MESSAGE = "{user} paid {yen}, and {old} is now called {target}, until someone pays to fix it!"
+RENAME_SELF_MESSAGE = "{user} paid {yen}, and {old} is now called {target}!"
+FIX_NAME_MESSAGE = "{user} paid {yen} to give {target} their old name back!"
+FIX_OWN_NAME_MESSAGE = "{user} paid {yen} to get their old name back!"
 
 
 @dataclass(frozen=True)
@@ -225,7 +229,8 @@ class ShopView(discord.ui.View):
                        f"• `/bail`: free someone (or yourself) from <#{CAGE_CHANNEL_ID}> for {BAIL_YEN}¥",
                        f"• `/mute`: time someone out. You choose how long: 1¥ for every {MUTE_SECONDS_PER_YEN} seconds, "
                        f"up to {MUTES_PER_DAY} times a day",
-                       f"• `/rename`: give someone (or yourself) a new nickname for {RENAME_HOURS} hours, for {RENAME_YEN}¥"])
+                       f"• `/rename`: give someone a new nickname for {RENAME_YEN}¥. It stays until someone pays {RENAME_YEN}¥ to change it "
+                       "or to give them their old name back"])
             else:
                 facts, streak = await economy.read(user_id, str(self.member.guild.id))
                 today = await economy.local_today(user_id, str(self.member.guild.id))
@@ -399,10 +404,6 @@ class ShopCog(commands.Cog):
 
     async def cog_load(self):
         self.bot.add_dynamic_items(WardrobeButton, ShopButton)
-        self.restore_names.start()
-
-    async def cog_unload(self):
-        self.restore_names.cancel()
 
     @property
     def economy(self):
@@ -560,6 +561,49 @@ class ShopCog(commands.Cog):
                 await self.wear(member, color)
         except CannotPay as e:
             logger.warning(f"[Shop] Couldn't restore purchases of {member} ({member.id}): {e}")
+        await self.keep_name(member)   # leaving and rejoining doesn't get rid of a /rename
+
+    # ---------------- bought names ----------------
+
+    async def bought_name(self, user_id: int) -> Optional[Tuple[Optional[str], str]]:
+        """(the nickname they had before, the one someone paid for), if they have one."""
+        async with aiosqlite.connect(self.economy.db_path) as db:
+            async with db.execute("SELECT original, nickname FROM yen_nicknames WHERE user_id = ?", (str(user_id),)) as cur:
+                return await cur.fetchone()
+
+    async def save_name(self, user_id: int, original: Optional[str] = None, nickname: Optional[str] = None):
+        """Without a nickname: forget about it, so they're free to change it again."""
+        async with aiosqlite.connect(self.economy.db_path) as db:
+            await db.execute("DELETE FROM yen_nicknames WHERE user_id = ?", (str(user_id),))
+            if nickname is not None:
+                await db.execute("INSERT INTO yen_nicknames (user_id, original, nickname) VALUES (?, ?, ?)", (str(user_id), original, nickname))
+            await db.commit()
+
+    async def keep_name(self, member: discord.Member):
+        """Put a bought nickname back if it's gone."""
+        async with self.rename_lock:
+            name = await self.bought_name(member.id)
+            if name is None or member.nick == name[1]:
+                return
+            try:
+                await member.edit(nick=name[1], reason="Someone paid for this name with /rename")
+            except discord.HTTPException as e:
+                logger.warning(f"[Shop] Couldn't put the bought name of {member} ({member.id}) back: {e}")
+
+    @commands.Cog.listener()
+    async def on_audit_log_entry_create(self, entry: discord.AuditLogEntry):
+        """Someone's nickname was changed in Discord itself. (Needs View Audit Log; without it, people
+        can simply change a bought name back.)"""
+        if (entry.action is not discord.AuditLogAction.member_update or not hasattr(entry.after, "nick")
+                or entry.user_id == self.bot.user.id or self.economy is None or not self.economy.runs_in(entry.guild)):
+            return
+        if entry.user_id != entry.target.id:
+            await self.save_name(entry.target.id)   # staff changed it: that counts
+            return
+        member = entry.guild.get_member(entry.target.id)
+        if member is not None:
+            await asyncio.sleep(1)   # (the member's new nickname can arrive after this event)
+            await self.keep_name(member)
 
     # ---------------- commands ----------------
 
@@ -743,19 +787,26 @@ class ShopCog(commands.Cog):
         await self.announce(interaction, MUTE_MESSAGE.format(
             user=interaction.user.mention, target=user.mention, yen=show_yen(cents(yen)), time=say_time(seconds)), user)
 
-    @app_commands.command(name="rename", description=f"Give someone a new nickname for {RENAME_HOURS} hours, for {RENAME_YEN}¥")
+    @app_commands.command(name="rename", description=f"Give someone a new nickname, or their old name back, for {RENAME_YEN}¥")
     @app_commands.guild_only()
-    @app_commands.describe(user="Who to rename (you can pick yourself)", nickname="Their new nickname")
-    async def rename(self, interaction: discord.Interaction, user: discord.Member, nickname: app_commands.Range[str, 1, 32]):
+    @app_commands.describe(user="Who to rename (you can pick yourself)", nickname="Their new nickname. Leave it empty to give them their old name back")
+    async def rename(self, interaction: discord.Interaction, user: discord.Member, nickname: Optional[app_commands.Range[str, 1, 32]] = None):
         if not await self.ready(interaction):
             return
-        guild, nickname, old = interaction.guild, " ".join(nickname.split()), user.display_name
+        guild, old, own = interaction.guild, user.display_name, user.id == interaction.user.id
+        bought = await self.bought_name(user.id)
+        if bought and bought[1] != user.nick:
+            bought = None   # it was changed some other way since
+        fixing = nickname is None
+        new = (bought[0] if bought else None) if fixing else " ".join(nickname.split())
         problem = None
-        if not nickname:
-            problem = "That nickname is empty."
-        elif user.bot:
+        if user.bot:
             problem = "You can't rename bots."
-        elif nickname == old:
+        elif fixing and not bought:
+            problem = f"Nobody renamed {'you' if own else user.mention}. To give {'yourself' if own else 'them'} a new name, fill in `nickname`."
+        elif new == "":
+            problem = "That nickname is empty."
+        elif not fixing and new == old:
             problem = f"{user.mention} is already called that."
         elif user.id == guild.owner_id or user.top_role >= guild.me.top_role:
             problem = f"Discord doesn't let me rename {user.mention} (the server's owner, or a role above mine)."
@@ -772,54 +823,22 @@ class ShopCog(commands.Cog):
                 return
             before = user.nick
             try:
-                await user.edit(nick=nickname, reason=f"/rename by {interaction.user} ({interaction.user.id})")
+                await user.edit(nick=new, reason=f"/rename by {interaction.user} ({interaction.user.id})")
             except discord.HTTPException as e:
                 logger.error(f"[Shop] /rename on {user} ({user.id}) failed: {e}")
                 await self.economy.take_back(payer, key)
                 await interaction.followup.send("I couldn't rename them. Either Discord doesn't accept that nickname, or I'm missing the "
                                                 "Manage Nicknames permission. You weren't charged.", ephemeral=True)
                 return
-            until = now_utc() + timedelta(hours=RENAME_HOURS)
-            async with aiosqlite.connect(self.economy.db_path) as db:
-                # Renamed again while still renamed: keep the name from before the first time
-                async with db.execute("SELECT original FROM yen_nicknames WHERE user_id = ? AND nickname = ?", (str(user.id), before)) as cur:
-                    row = await cur.fetchone()
-                await db.execute("INSERT OR REPLACE INTO yen_nicknames (user_id, original, nickname, until) VALUES (?, ?, ?, ?)",
-                                 (str(user.id), row[0] if row else before, nickname, until.isoformat()))
-                await db.commit()
-        await self.announce(interaction, RENAME_MESSAGE.format(
-            user=interaction.user.mention, yen=show_yen(cents(RENAME_YEN)), old=discord.utils.escape_markdown(discord.utils.escape_mentions(old)),
-            target=user.mention, hours=RENAME_HOURS), user)
-
-    @tasks.loop(minutes=1)
-    async def restore_names(self):
-        """Give people their own nickname back when a /rename is over."""
-        try:
-            guild = next((guild for guild in self.bot.guilds if self.economy is not None and self.economy.runs_in(guild)), None)
-            if guild is None:
-                return
-            async with self.rename_lock:
-                async with aiosqlite.connect(self.economy.db_path) as db:
-                    async with db.execute("SELECT user_id, original, nickname, until FROM yen_nicknames") as cur:
-                        over = [row for row in await cur.fetchall() if datetime.fromisoformat(row[3]) <= now_utc()]
-                    for user_id, original, nickname, _ in over:
-                        member = guild.get_member(int(user_id))
-                        if member is not None and member.nick == nickname:   # (otherwise they already changed it)
-                            try:
-                                await member.edit(nick=original, reason="/rename is over")
-                            except discord.Forbidden as e:
-                                logger.warning(f"[Shop] Can't give {member} ({member.id}) their nickname back: {e}")
-                            except discord.HTTPException as e:
-                                logger.warning(f"[Shop] Couldn't give {member} ({member.id}) their nickname back, trying again: {e}")
-                                continue
-                        await db.execute("DELETE FROM yen_nicknames WHERE user_id = ?", (user_id,))
-                        await db.commit()
-        except Exception as e:
-            logger.exception(f"[Shop] Restoring nicknames failed: {e}")
-
-    @restore_names.before_loop
-    async def before_restore_names(self):
-        await self.bot.wait_until_ready()
+            if fixing or own:
+                await self.save_name(user.id)
+            else:   # (renamed again: keep the name from before the first time)
+                last = await self.bought_name(user.id)
+                await self.save_name(user.id, last[0] if last and last[1] == before else before, new)
+        message = ((FIX_OWN_NAME_MESSAGE if own else FIX_NAME_MESSAGE) if fixing else (RENAME_SELF_MESSAGE if own else RENAME_MESSAGE))
+        await self.announce(interaction, message.format(
+            user=interaction.user.mention, yen=show_yen(cents(RENAME_YEN)), target=user.mention,
+            old=discord.utils.escape_markdown(discord.utils.escape_mentions(old))), user)
 
     @app_commands.command(name="manage_yen", description="[ADMIN] Give 金 to a member or take some away (e.g. for a custom role)")
     @app_commands.default_permissions(administrator=True)

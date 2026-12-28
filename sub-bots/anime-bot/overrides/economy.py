@@ -402,12 +402,11 @@ class EconomyCog(commands.Cog):
                     warned_day TEXT NOT NULL DEFAULT ''       -- last day they were warned
                 );
                 CREATE TABLE IF NOT EXISTS yen_settings (key TEXT PRIMARY KEY, value TEXT);
-                -- /rename: what to change back, and when
+                -- Members with a nickname someone else paid for (/rename), and the one they had before
                 CREATE TABLE IF NOT EXISTS yen_nicknames (
                     user_id TEXT PRIMARY KEY,
                     original TEXT,
-                    nickname TEXT NOT NULL,
-                    until TEXT NOT NULL
+                    nickname TEXT NOT NULL
                 );
                 -- Days with streak protection (bought in /shop)
                 CREATE TABLE IF NOT EXISTS yen_protected (
