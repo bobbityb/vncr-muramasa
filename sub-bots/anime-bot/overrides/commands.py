@@ -321,7 +321,7 @@ class CommandsCog(commands.Cog):
                             "• `/log_vn`: Log visual novel reading with optional character counts\n"
                             "• `/log_manga`: Log manga reading with optional page counts\n"
                             "• `/log_book`: Log book reading with optional page counts\n"
-                            "• `/log_game`: Log game playing time"
+                            "• `/log_game`: Log games you play in Japanese, like JRPGs"
                         ),
                         inline=False
                     )
@@ -345,13 +345,14 @@ class CommandsCog(commands.Cog):
                     embed.add_field(
                         name="💴 金, Ranks & Streaks",
                         value=(
-                            "• Every hour of anime you log earns 1¥ (金). New ranks, the 💮 role, the monthly top 3, "
-                            "monthly roles and streak roles pay a bonus\n"
+                            "• Every hour of anime you log earns 1¥ (金), other media half of that. New ranks, the 💮 role, "
+                            "the monthly top 3, monthly roles and streak roles pay a bonus\n"
+                            "• Every medium counts for streaks. Ranks, monthly roles, 💮 and the top 3 only count anime\n"
                             f"• Monthly roles pay out on the 1st, then start over: {monthly}\n"
-                            "• Streaks: log anime on at least half the days of each stretch (days 1-7, 8-14, 15-21, "
+                            "• Streaks: log on at least half the days of each stretch (days 1-7, 8-14, 15-21, "
                             "22-30, then every 30 days). You can still log a day the day after\n"
                             f"• Streaks boost the 金 you earn per hour: {boosts}\n"
-                            f"• Any past date can be logged, but anime from over {OLD_LOG_DAYS} days ago doesn't count "
+                            f"• Any past date can be logged, but logs from over {OLD_LOG_DAYS} days ago don't count "
                             "for ranks, 金 or streaks\n"
                             "• `/profile` shows your 金 and streak, and has a button for streak notifications"
                         ),
@@ -559,7 +560,7 @@ class CommandsCog(commands.Cog):
                 f"• Monthly leaderboard (top 3 anime time): {top_lines}\n"
                 f"• {REWARD_THRESHOLD_HOURS}h+ logged in a month (reward): {role_text(REWARD_ROLE_ID)}\n"
                 f"• Under {PENALTY_THRESHOLD_HOURS}h logged in a month (punishment): {role_text(PENALTY_ROLE_ID)}\n"
-                f"• Logging ban (can't use /log_anime, MAL/AniList updates not counted): {role_text(LOG_BAN_ROLE_ID)}\n"
+                f"• Logging ban (can't use /log_* commands, MAL/AniList updates not counted): {role_text(LOG_BAN_ROLE_ID)}\n"
                 f"• {EXTENDED_CAP_HOURS}h a day from MAL/AniList instead of {DAILY_CAP_HOURS}h: {role_text(EXTENDED_CAP_ROLE_ID)}\n"
                 f"• Ranks in between, monthly and streak roles: {role_status}"
                 f"{status}"

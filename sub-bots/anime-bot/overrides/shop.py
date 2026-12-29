@@ -645,7 +645,7 @@ class ShopCog(commands.Cog):
         }
         embed = discord.Embed(
             title="🏮 Shop", color=0xE8B923,
-            description="Spend the 金 you earn by logging anime. Press a button to open that part of the shop; only you will see it.\n\n"
+            description="Spend the 金 you earn by logging anime and other media. Press a button to open that part of the shop; only you will see it.\n\n"
             + "\n".join(f"{emoji} {name}: {about[key]}" for key, (emoji, name, *_) in CATEGORIES.items())
             + "\n\n`/profile` shows how much 金 you have.")
         embed.set_image(url="attachment://colors.png")

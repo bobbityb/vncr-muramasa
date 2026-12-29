@@ -1222,6 +1222,8 @@ class ImmersionCog(commands.Cog):
                 comment=comment
             )
             
+            await self._prepare_activity(activity)
+
             # Save to database
             try:
                 activity_id = await self.activity_repo.create_activity(activity)
@@ -1260,6 +1262,9 @@ class ImmersionCog(commands.Cog):
                     value=" • ".join(totals_parts),
                     inline=False
                 )
+
+            for field_name, field_value in await self._log_extra_fields(activity):
+                embed.add_field(name=field_name, value=field_value, inline=False)
 
             # Add comment if provided
             if comment:
@@ -1378,6 +1383,8 @@ class ImmersionCog(commands.Cog):
             activity.set_meta('channel_name', video_info.channel_name)
             activity.set_meta('thumbnail', video_info.thumbnail)
             
+            await self._prepare_activity(activity)
+
             # Save to database
             try:
                 activity_id = await self.activity_repo.create_activity(activity)
@@ -1419,6 +1426,9 @@ class ImmersionCog(commands.Cog):
                     value=" • ".join(totals_parts),
                     inline=False
                 )
+
+            for field_name, field_value in await self._log_extra_fields(activity):
+                embed.add_field(name=field_name, value=field_value, inline=False)
 
             # Add comment if provided
             if comment:
@@ -1536,6 +1546,7 @@ class ImmersionCog(commands.Cog):
             activity.set_meta("group_read_cycle_id", int(group_read_cycle["id"]))
             activity.set_meta("group_read_title", group_read_cycle["title"])
 
+        await self._prepare_activity(activity)
         activity_id = await self.activity_repo.create_activity(activity)
         if not activity_id:
             raise ValueError("Failed to log VN activity.")
@@ -1585,7 +1596,7 @@ class ImmersionCog(commands.Cog):
         # Class progress is shown whenever the log adds time. (Manual /log_vn
         # without a duration still skips this since duration_seconds == 0.)
         progress_file: Optional[discord.File] = None
-        if duration_seconds > 0:
+        if duration_seconds > 0 and self.SHOW_VN_CLASS_PROGRESS:
             vn_seconds = await self.activity_repo.sum_activity_duration(
                 user_id, media_type=MediaType.VISUAL_NOVEL.value
             )
@@ -1665,6 +1676,9 @@ class ImmersionCog(commands.Cog):
             elif current_class:
                 progress_value = f"**{current_class} ({current_threshold:.0f}h)** ✨ MAX TIER\n**Total VN Time:** {_format_hours_display(vn_hours)}"
                 embed.add_field(name="⚔️ VN Class Progress", value=progress_value, inline=False)
+
+        for field_name, field_value in await self._log_extra_fields(activity):
+            embed.add_field(name=field_name, value=field_value, inline=False)
 
         if comment:
             embed.add_field(name="💭 Comment", value=comment, inline=False)
@@ -1954,6 +1968,8 @@ class ImmersionCog(commands.Cog):
             if manga_context.get("total_volumes") is not None:
                 activity.set_meta('anilist_total_volumes', manga_context.get("total_volumes"))
 
+            await self._prepare_activity(activity)
+
             # Save to database
             try:
                 activity_id = await self.activity_repo.create_activity(activity)
@@ -2005,6 +2021,9 @@ class ImmersionCog(commands.Cog):
                     value=" • ".join(totals_parts),
                     inline=False
                 )
+
+            for field_name, field_value in await self._log_extra_fields(activity):
+                embed.add_field(name=field_name, value=field_value, inline=False)
 
             # Add comment if provided
             if comment:
@@ -2199,6 +2218,8 @@ class ImmersionCog(commands.Cog):
             elif pages_per_hour is not None:
                 activity.set_meta('reading_speed', pages_per_hour)
             
+            await self._prepare_activity(activity)
+
             # Save to database
             try:
                 activity_id = await self.activity_repo.create_activity(activity)
@@ -2261,6 +2282,9 @@ class ImmersionCog(commands.Cog):
                     value=" • ".join(totals_parts),
                     inline=False
                 )
+
+            for field_name, field_value in await self._log_extra_fields(activity):
+                embed.add_field(name=field_name, value=field_value, inline=False)
 
             # Add comment if provided
             if comment:
@@ -2404,7 +2428,7 @@ class ImmersionCog(commands.Cog):
             activity.set_meta('logged_as_complete', True)
         for key, value in (extra_meta or {}).items():
             activity.set_meta(key, value)
-        await self._prepare_anime_activity(activity)
+        await self._prepare_activity(activity)
 
         # Save to database
         try:
@@ -2543,7 +2567,7 @@ class ImmersionCog(commands.Cog):
                 progress_value = f"**{current_class} ({current_threshold:.0f}h)** ✨ MAX TIER\n**Total Anime Time:** {_format_hours_display(anime_hours)}"
                 embed.add_field(name="⚔️ Anime Class Progress", value=progress_value, inline=False)
 
-        for field_name, field_value in await self._anime_log_extra_fields(activity):
+        for field_name, field_value in await self._log_extra_fields(activity):
             embed.add_field(name=field_name, value=field_value, inline=False)
         
         # Add comment if provided
@@ -2771,6 +2795,8 @@ class ImmersionCog(commands.Cog):
             if game_context.get("rating") is not None:
                 activity.set_meta('rating', game_context.get("rating"))
             
+            await self._prepare_activity(activity)
+
             # Save to database
             try:
                 activity_id = await self.activity_repo.create_activity(activity)
@@ -2813,6 +2839,9 @@ class ImmersionCog(commands.Cog):
                     value=" • ".join(totals_parts),
                     inline=False
                 )
+
+            for field_name, field_value in await self._log_extra_fields(activity):
+                embed.add_field(name=field_name, value=field_value, inline=False)
 
             # Add comment if provided
             if comment:
@@ -3798,11 +3827,13 @@ class ImmersionCog(commands.Cog):
                 logger.warning(f"activity_undone dispatch failed: {exc}")
         return success
 
-    # Hooks for the anime log builder (_log_anime_core). The main bot uses these defaults;
-    # the anime bot overrides them for its rank ladder, late-log rule and 金.
+    # Hooks for the /log_* commands. The main bot uses these defaults; the anime bot
+    # overrides them for its rank ladder, late-log rule and 金.
 
-    async def _prepare_anime_activity(self, activity: Activity) -> None:
-        """Called just before an anime log is saved: may add to its meta."""
+    SHOW_VN_CLASS_PROGRESS = True   # in /log_vn's message
+
+    async def _prepare_activity(self, activity: Activity) -> None:
+        """Called just before a log is saved: may add to its meta."""
 
     async def _anime_rank_seconds(self, user_id: str) -> int:
         """Anime time that counts towards the member's rank."""
@@ -3812,7 +3843,7 @@ class ImmersionCog(commands.Cog):
         """The ranks shown in the log's progress section: dicts with name and min_hours."""
         return ANIME_CLASS_ROLE_DEFINITIONS
 
-    async def _anime_log_extra_fields(self, activity: Activity) -> List[Tuple[str, str]]:
+    async def _log_extra_fields(self, activity: Activity) -> List[Tuple[str, str]]:
         """Extra (name, value) fields for the log message, after the progress section."""
         return []
 
@@ -4216,7 +4247,8 @@ class ImmersionCog(commands.Cog):
         app_commands.Choice(name="Manga", value="manga"),
         app_commands.Choice(name="Anime", value="anime"),
         app_commands.Choice(name="Visual Novel", value="visual_novel"),
-        app_commands.Choice(name="Video", value="video")
+        app_commands.Choice(name="Video", value="video"),
+        app_commands.Choice(name="Game", value="game")
     ], activity_type=[
         app_commands.Choice(name="Reading", value="reading"),
         app_commands.Choice(name="Listening", value="listening")
@@ -5524,7 +5556,7 @@ class ImmersionCog(commands.Cog):
                 'anime': '#3498DB',         # Blue
                 'book': '#2ECC71',          # Green
                 'video': '#E67E22',         # Orange
-                'game': '#F39C12',          # Yellow/Gold
+                'game': '#5EE6EB',          # Cyan
                 'manual': '#95A5A6'         # Gray (for manual logs without media type)
             }
             
@@ -5713,7 +5745,7 @@ class ImmersionCog(commands.Cog):
                 'anime': '#3498DB',         # Blue
                 'book': '#2ECC71',          # Green
                 'video': '#E67E22',         # Orange
-                'game': '#F39C12',          # Yellow/Gold
+                'game': '#5EE6EB',          # Cyan
                 'manual': '#95A5A6'         # Gray (for manual logs without media type)
             }
             
@@ -6392,7 +6424,8 @@ class ImmersionCog(commands.Cog):
             app_commands.Choice(name="Anime", value="anime"),
             app_commands.Choice(name="Manga", value="manga"),
             app_commands.Choice(name="Video", value="video"),
-            app_commands.Choice(name="Visual Novel", value="visual_novel")
+            app_commands.Choice(name="Visual Novel", value="visual_novel"),
+            app_commands.Choice(name="Game", value="game")
         ]
     )
     async def log_goal(self, interaction: discord.Interaction, action: str, 

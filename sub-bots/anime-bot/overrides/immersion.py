@@ -9,8 +9,8 @@ OVERRIDES PROVIDED:
 ✅ _sync_reward_roles() - Uses anime time for role assignments (core override)
 ✅ _sync_roles_and_notify() - Also tells the consequences cog after each log/undo
 ✅ log_undo + Undo Log button - Admins can undo other members' logs
-✅ log_anime - Blocked for members with the logging-ban role (LOG_BAN_ROLE_ID);
-   episodes also takes "complete"
+✅ log_anime - episodes also takes "complete"
+✅ All /log_* commands - Blocked for members with the logging-ban role (LOG_BAN_ROLE_ID)
 ✅ Ranks in between, 金 on each log, monthly/streak roles after each change (economy.py)
 ✅ _anime_total_episodes() - Caps each member's logs of an anime at MyAnimeList's episode count (AniList fallback)
 ✅ manage_anime_time - Admins give or remove a member's anime watch time
@@ -64,10 +64,12 @@ from .stocks import StocksButton
 
 # Any past date can be logged; anime from over 2 weeks ago doesn't count for ranks (economy.py)
 DATE_HELP = "Date of activity, e.g. 'yesterday', '-2', '2026-05-30'. Defaults to today. Any past date works."
+LOG_GAME_HELP = "Log a game you played in Japanese, like a JRPG"
 ANIME_DATE_HELP = "e.g. 'yesterday', '-2', '2026-05-30'. Defaults to today. Over 2 weeks ago won't count for your rank."
 
-# Members with this role can't use /log_anime (the only command that logs anime)
+# Members with this role can't log anything
 LOG_BAN_ROLE_ID = 1570445186394226709
+LOG_COMMANDS = {"log_anime", "log_manual", "log_video", "log_vn", "log_manga", "log_book", "log_game"}
 LOG_BAN_MESSAGE = "Uh oh! It seems like you've been naughty and aren't allowed to use the log command."
 
 
@@ -134,6 +136,9 @@ class ImmersionCog(ParentImmersionCog):
                 date_param.description = app_commands.locale_str(
                     ANIME_DATE_HELP if command.name == "log_anime" else DATE_HELP)
                 params["date"] = date_param
+            if command.name == "log_game":
+                command.description = LOG_GAME_HELP
+                command._locale_description = app_commands.locale_str(LOG_GAME_HELP)
 
         logger.info("LJTA Immersion Cog initialized - using anime time for role progression")
     
@@ -186,9 +191,11 @@ class ImmersionCog(ParentImmersionCog):
         except Exception as e:
             logger.exception(f"Updating 金/streak roles failed for {member}: {e}")
 
-    # ---------------- what the shared log builder asks (see _log_anime_core) ----------------
+    # ---------------- what the shared /log_* commands ask ----------------
 
-    async def _prepare_anime_activity(self, activity: Activity) -> None:
+    SHOW_VN_CLASS_PROGRESS = False   # VN hours don't count towards the ranks here
+
+    async def _prepare_activity(self, activity: Activity) -> None:
         economy = self.bot.get_cog("EconomyCog")
         if economy is not None:
             try:
@@ -230,7 +237,7 @@ class ImmersionCog(ParentImmersionCog):
                     textcoords="offset points", ha="right", color=gold, fontsize=11, weight="bold")
         ax.set_ylim(0, max(top, highest) * 1.15)
 
-    async def _anime_log_extra_fields(self, activity: Activity) -> List[Tuple[str, str]]:
+    async def _log_extra_fields(self, activity: Activity) -> List[Tuple[str, str]]:
         """The 金 section of the log message (only in the server that has 金)."""
         economy = self.bot.get_cog("EconomyCog")
         guild = self.bot.get_guild(int(activity.guild_id)) if activity.guild_id else None
@@ -259,6 +266,13 @@ class ImmersionCog(ParentImmersionCog):
     @staticmethod
     def _is_banned_from_logging(member: Union[discord.Member, discord.User]) -> bool:
         return any(role.id == LOG_BAN_ROLE_ID for role in getattr(member, "roles", []))
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        """Runs before every command of this cog."""
+        if getattr(interaction.command, "name", None) in LOG_COMMANDS and self._is_banned_from_logging(interaction.user):
+            await interaction.response.send_message(LOG_BAN_MESSAGE, ephemeral=True)
+            return False
+        return True
 
     # Same name, options and autocomplete as the parent's /log_anime (keep them in step).
     # It adds the ban check, and `episodes` also takes "complete" (log the episodes not
@@ -1107,7 +1121,8 @@ class ImmersionCog(ParentImmersionCog):
         app_commands.Choice(name="Manga", value="manga"),
         app_commands.Choice(name="Anime", value="anime"),
         app_commands.Choice(name="Visual Novel", value="visual_novel"),
-        app_commands.Choice(name="Video", value="video")
+        app_commands.Choice(name="Video", value="video"),
+        app_commands.Choice(name="Game", value="game")
     ], activity_type=[
         app_commands.Choice(name="Reading", value="reading"),
         app_commands.Choice(name="Listening", value="listening")
