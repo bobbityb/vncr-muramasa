@@ -3,7 +3,8 @@ LJTA (Learn Japanese Through Anime) - Immersion Override
 Customizes role progression to use anime time instead of VN time.
 
 This override maintains cross-server data tracking while applying
-anime-specific roles based on total anime watching time.
+anime-specific roles based on total anime watching time, plus 10% of
+the time in other media (economy.py).
 
 OVERRIDES PROVIDED:
 ✅ _sync_reward_roles() - Uses anime time for role assignments (core override)
@@ -62,10 +63,9 @@ from .economy import (
 from .shop import COLORS, WardrobeButton
 from .stocks import StocksButton
 
-# Any past date can be logged; anime from over 2 weeks ago doesn't count for ranks (economy.py)
-DATE_HELP = "Date of activity, e.g. 'yesterday', '-2', '2026-05-30'. Defaults to today. Any past date works."
+# Any past date can be logged; logs from over 2 weeks ago don't count for ranks (economy.py)
+DATE_HELP = "e.g. 'yesterday', '-2', '2026-05-30'. Defaults to today. Over 2 weeks ago won't count for your rank."
 LOG_GAME_HELP = "Log a game you played in Japanese, like a JRPG"
-ANIME_DATE_HELP = "e.g. 'yesterday', '-2', '2026-05-30'. Defaults to today. Over 2 weeks ago won't count for your rank."
 
 # Members with this role can't log anything
 LOG_BAN_ROLE_ID = 1570445186394226709
@@ -133,8 +133,7 @@ class ImmersionCog(ParentImmersionCog):
             params = getattr(command, "_params", None)
             if command.name.startswith("log_") and params and "date" in params:
                 date_param = copy.copy(params["date"])
-                date_param.description = app_commands.locale_str(
-                    ANIME_DATE_HELP if command.name == "log_anime" else DATE_HELP)
+                date_param.description = app_commands.locale_str(DATE_HELP)
                 params["date"] = date_param
             if command.name == "log_game":
                 command.description = LOG_GAME_HELP
@@ -193,7 +192,8 @@ class ImmersionCog(ParentImmersionCog):
 
     # ---------------- what the shared /log_* commands ask ----------------
 
-    SHOW_VN_CLASS_PROGRESS = False   # VN hours don't count towards the ranks here
+    SHOW_VN_CLASS_PROGRESS = False   # the ranks here are the anime ones
+    ANIME_RANK_TOTAL_LABEL = "Total Rank Time"   # also has 10% of other media
 
     async def _prepare_activity(self, activity: Activity) -> None:
         economy = self.bot.get_cog("EconomyCog")
@@ -282,7 +282,7 @@ class ImmersionCog(ParentImmersionCog):
         name="Name of the anime",
         episodes="Number of episodes watched, or 'complete' to log the episodes you haven't logged yet",
         episode_duration="Duration per episode in minutes (default: 24)",
-        date=ANIME_DATE_HELP,
+        date=DATE_HELP,
         comment="Optional comment or note about this log entry"
     )
     @app_commands.autocomplete(date=ParentImmersionCog._date_autocomplete)
@@ -680,11 +680,11 @@ class ImmersionCog(ParentImmersionCog):
         if not members:
             logger.debug("Anime class role sync found no eligible members in %s", guild.name)
 
-        # 🎌 LJTA MODIFICATION: Use anime time instead of VN time
+        # 🎌 LJTA MODIFICATION: Use anime time (and 10% of other media) instead of VN time
         # Note: Cross-server tracking is maintained - anime time is aggregated across ALL servers
         economy = self.bot.get_cog("EconomyCog")
         if economy is not None:   # without logs that don't count (dated over 2 weeks ago)
-            all_time_durations = await economy.seconds_by_user()
+            all_time_durations = await economy.rank_seconds_by_user()
         else:
             all_time_durations = await self._get_anime_durations_by_user()
         
@@ -806,16 +806,16 @@ class ImmersionCog(ParentImmersionCog):
     def _road_to_next_rank(
         seconds: int, current: Optional[Dict[str, Any]], next_rank: Optional[Dict[str, Any]], pace: float = 0,
     ) -> str:
-        """The progress bar in /profile, from the current rank to the next. pace = seconds of anime a day."""
+        """The progress bar in /profile, from the current rank to the next. pace = seconds towards it a day."""
         if next_rank is None:
-            return f"{'▰' * 20} **100%**\n-# {_hours_text(seconds)} anime · the highest rank there is"
+            return f"{'▰' * 20} **100%**\n-# {_hours_text(seconds)} · the highest rank there is"
         start = int((current or {}).get("min_hours", 0) * 3600)
         goal = int(next_rank["min_hours"] * 3600)
         ratio = min(max((seconds - start) / (goal - start), 0), 1)
         filled = min(round(ratio * 20), 19)   # only a reached rank fills it up
         left = max(1, goal - seconds)
         return (f"{'▰' * filled}{'▱' * (20 - filled)} **{min(int(ratio * 100), 99)}%**\n"
-                f"-# {_hours_text(seconds)} / {_hours_text(goal)} anime · {_format_duration_value(left)} to go"
+                f"-# {_hours_text(seconds)} / {_hours_text(goal)} · {_format_duration_value(left)} to go"
                 + (f" · {_about_days(left / pace)} at this month's pace" if pace else ""))
 
     async def _list_pages(self, user_id: str) -> List[Tuple[str, str]]:
@@ -912,13 +912,13 @@ class ImmersionCog(ParentImmersionCog):
         stats = [("📺 Anime", _hours_text(anime_seconds), anime_share),
                  ("📖 Reading", _hours_text(reading_seconds), reading_share),
                  ("⏱️ Total", _hours_text(total_seconds), each)]
-        pace = 0
+        rank_pace = 0
         if economy is not None:
             bought = COLORS.get(await economy.get_setting(f"profile_color:{user_id}") or "")
             if bought and not is_blacklisted:
                 embed.color = bought.color
             facts, streak = await economy.read(user_id, str(guild.id))
-            pace = economy.pace_this_month(facts)
+            pace, rank_pace = economy.pace_this_month(facts.month_seconds), economy.pace_this_month(facts.month_rank)
             today = await economy.local_today(user_id, str(guild.id))
             shield = max((day for day in facts.protected if day >= today), default=None)
             about_streak = []
@@ -934,7 +934,7 @@ class ImmersionCog(ParentImmersionCog):
             ]
 
         embed.add_field(name="⚔️ Road to the next rank", inline=False,
-                        value=self._road_to_next_rank(rank_seconds, current_rank, progress.get("next"), pace))
+                        value=self._road_to_next_rank(rank_seconds, current_rank, progress.get("next"), rank_pace))
         for name, value, small in stats:
             embed.add_field(name=name, value=value + (f"\n-# {small}" if small else ""), inline=True)
 
@@ -1019,7 +1019,7 @@ class ImmersionCog(ParentImmersionCog):
             timestamp=datetime.now(timezone.utc),
         )
         embed.add_field(name="New Class", value=new_name, inline=True)
-        label = "Anime Time Logged" if class_type == "anime" else "VN Time Logged"
+        label = "Rank Time" if class_type == "anime" else "VN Time Logged"
         embed.add_field(name=label, value=_format_duration_value(total_seconds), inline=True)
         if direction == "promotion" and change.get("bonus"):
             embed.add_field(name="金", value=f"+{show_yen(change['bonus'])}", inline=True)

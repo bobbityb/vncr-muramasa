@@ -2544,7 +2544,7 @@ class ImmersionCog(commands.Cog):
                         f"**{current_class} ({current_threshold:.0f}h)** → **{next_class['name']} ({next_threshold:.0f}h)**\n"
                         f"{bar_line}"
                         f"Log your first session to advance!\n"
-                        f"**Total Anime Time:** {_format_hours_display(anime_hours)}"
+                        f"**{self.ANIME_RANK_TOTAL_LABEL}:** {_format_hours_display(anime_hours)}"
                     )
                 else:
                     # Show tier progress explicitly
@@ -2553,7 +2553,7 @@ class ImmersionCog(commands.Cog):
                         f"{bar_line}"
                         f"{progress_pct:.1f}% (+{_format_gained_pct(gained_ratio)}%) • "
                         f"{_format_hours_display(progress_in_tier)} / {_format_hours_display(tier_width)} in tier • {_format_hours_display(hours_to_next)} to go\n"
-                        f"**Total Anime Time:** {_format_hours_display(anime_hours)}"
+                        f"**{self.ANIME_RANK_TOTAL_LABEL}:** {_format_hours_display(anime_hours)}"
                     )
                 
                 embed.add_field(name="⚔️ Anime Class Progress", value=progress_value, inline=False)
@@ -2564,7 +2564,7 @@ class ImmersionCog(commands.Cog):
                     if definition["name"] == current_class:
                         current_threshold = definition["min_hours"]
                         break
-                progress_value = f"**{current_class} ({current_threshold:.0f}h)** ✨ MAX TIER\n**Total Anime Time:** {_format_hours_display(anime_hours)}"
+                progress_value = f"**{current_class} ({current_threshold:.0f}h)** ✨ MAX TIER\n**{self.ANIME_RANK_TOTAL_LABEL}:** {_format_hours_display(anime_hours)}"
                 embed.add_field(name="⚔️ Anime Class Progress", value=progress_value, inline=False)
 
         for field_name, field_value in await self._log_extra_fields(activity):
@@ -3831,12 +3831,13 @@ class ImmersionCog(commands.Cog):
     # overrides them for its rank ladder, late-log rule and 金.
 
     SHOW_VN_CLASS_PROGRESS = True   # in /log_vn's message
+    ANIME_RANK_TOTAL_LABEL = "Total Anime Time"   # in /log_anime's progress section
 
     async def _prepare_activity(self, activity: Activity) -> None:
         """Called just before a log is saved: may add to its meta."""
 
     async def _anime_rank_seconds(self, user_id: str) -> int:
-        """Anime time that counts towards the member's rank."""
+        """Time that counts towards the member's anime rank."""
         return await self.activity_repo.sum_activity_duration(user_id, media_type=MediaType.ANIME.value)
 
     def _anime_rank_ladder(self, guild_id: Optional[str]) -> List[Dict[str, Any]]:

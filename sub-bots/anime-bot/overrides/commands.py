@@ -23,7 +23,7 @@ from cogs.immersion import ANIME_CLASS_ROLE_DEFINITIONS  # noqa: E402
 # Roles and channels shown in /help, read from the features themselves so they stay in step
 from .consequences import PENALTY_ROLE_ID, REWARD_ROLE_ID, TOP_ROLE_IDS, PENALTY_THRESHOLD_HOURS, REWARD_THRESHOLD_HOURS  # noqa: E402
 from .immersion import LOG_BAN_ROLE_ID  # noqa: E402
-from .economy import INTERMEDIATE_ROLE_IDS, MONTHLY_ROLES, OLD_LOG_DAYS, STREAK_BOOSTS, STREAK_ROLE_IDS, EconomyCog, cents, show_yen  # noqa: E402
+from .economy import INTERMEDIATE_ROLE_IDS, MONTHLY_ROLES, OLD_LOG_DAYS, OTHER_MEDIA_RANK_PERCENT, STREAK_BOOSTS, STREAK_ROLE_IDS, EconomyCog, cents, show_yen  # noqa: E402
 from .duels import CHALLENGES_PER_DAY  # noqa: E402
 from .perks import CURE_YEN  # noqa: E402
 from .shop import BAIL_YEN, CAGE_CHANNEL_ID, EMOJI_YEN, JAPANESE_ONLY_HOURS, JAPANESE_ONLY_YEN, MUTES_PER_DAY, MUTE_SECONDS_PER_YEN, RENAME_YEN  # noqa: E402
@@ -347,7 +347,8 @@ class CommandsCog(commands.Cog):
                         value=(
                             "• Every hour of anime you log earns 1¥ (金), other media half of that. New ranks, the 💮 role, "
                             "the monthly top 3, monthly roles and streak roles pay a bonus\n"
-                            "• Every medium counts for streaks. Ranks, monthly roles, 💮 and the top 3 only count anime\n"
+                            "• Every medium counts for streaks. For ranks, other media count at "
+                            f"{OTHER_MEDIA_RANK_PERCENT}% ({100 // OTHER_MEDIA_RANK_PERCENT} hours = 1 hour of anime). Monthly roles, 💮 and the top 3 only count anime\n"
                             f"• Monthly roles pay out on the 1st, then start over: {monthly}\n"
                             "• Streaks: log on at least half the days of each stretch (days 1-7, 8-14, 15-21, "
                             "22-30, then every 30 days). You can still log a day the day after\n"
